@@ -1946,6 +1946,37 @@ def active_tool_schemas(
     return _without_unavailable_families(schemas, available)
 
 
+#: Most external (MCP) tools offered in one turn, and the share of the window
+#: their schemas may take. One server can publish forty, and a small model picks
+#: badly from a long list.
+MAX_EXTERNAL_TOOLS = 6
+EXTERNAL_TOOLS_RATIO = 0.08
+
+
+def relevant_external_tools(
+    schemas: list[dict[str, Any]], request: str, budget_tokens: int
+) -> list[dict[str, Any]]:
+    """The few MCP tools worth offering for *request*, best match first."""
+    wanted = set(re.findall(r"[a-z0-9]{3,}", (request or "").lower()))
+
+    def score(schema: dict[str, Any]) -> tuple[int, int]:
+        function = schema.get("function") or {}
+        named = set(re.findall(r"[a-z0-9]{3,}", str(function.get("name") or "").lower()))
+        described = set(
+            re.findall(r"[a-z0-9]{3,}", str(function.get("description") or "").lower())
+        )
+        return (len(wanted & named), len(wanted & described))
+
+    chosen: list[dict[str, Any]] = []
+    spent = 0
+    for schema in sorted(schemas, key=score, reverse=True):
+        cost = count_tokens(json.dumps(schema, ensure_ascii=False))
+        if len(chosen) < MAX_EXTERNAL_TOOLS and spent + cost <= budget_tokens:
+            chosen.append(schema)
+            spent += cost
+    return chosen
+
+
 def _narrowed_by_request(
     schemas: list[dict[str, Any]], request: str
 ) -> list[dict[str, Any]]:
@@ -2360,6 +2391,8 @@ def normalize_arguments(tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
     `ask_user.options` and `memory_remember.tags`, and a fix per tool is three
     chances to fix two of them.
     """
+    if tool.startswith("mcp__"):
+        return dict(arguments or {})  # an external tool names its own arguments
     per_tool = _TOOL_ARG_ALIASES.get(tool, {})
     listish = _LIST_ARGUMENTS.get(tool, ())
     normalized: dict[str, Any] = {}
@@ -2947,6 +2980,8 @@ class SimpleChatLoop:
         self._available_families: frozenset[str] = frozenset(
             CONDITIONAL_TOOL_FAMILIES
         )
+        # Tools from configured MCP servers, chosen once per turn likewise.
+        self._external_schemas: list[dict[str, Any]] = []
         self._calls_since_elide = 0
         # Said once per loop, not once per round.
         self._warned_filling = False
@@ -3408,6 +3443,11 @@ class SimpleChatLoop:
         self._available_families = await asyncio.to_thread(
             available_tool_families, self.workspace
         )
+        self._external_schemas = relevant_external_tools(
+            await asyncio.to_thread(self.tools.external_tool_schemas),
+            user_input,
+            int(self._ceiling() * EXTERNAL_TOOLS_RATIO),
+        )
         # Once per turn, like the roster: a project does not change its language
         # or its test runner between rounds, and `_fixed_overhead` has to charge
         # for what will really be sent.
@@ -3519,7 +3559,11 @@ class SimpleChatLoop:
                     )
                 return self._stop(message, round_index, tool_calls, changed, error=str(exc))
 
-            turn = parse_model_turn(response, set(SIMPLE_TOOLS))
+            turn = parse_model_turn(
+                response,
+                set(SIMPLE_TOOLS)
+                | {str(item["function"]["name"]) for item in self._external_schemas},
+            )
             if not turn.tool_calls:
                 text = (turn.text or "").strip()
                 if not text:
@@ -4246,6 +4290,7 @@ class SimpleChatLoop:
                 active_tool_schemas(
                     num_ctx, self._tool_category, self._available_families, self._request
                 )
+                + self._external_schemas
             )
             if model_supports_native_tools(self.model_name)
             else []
@@ -5039,6 +5084,7 @@ class SimpleChatLoop:
             active_tool_schemas(
                 self._ceiling(), self._tool_category, self._available_families, self._request
             )
+            + self._external_schemas
         )
 
     def _without_broken_tools(
@@ -5950,6 +5996,9 @@ class SimpleChatLoop:
             if hybrid is not None:
                 return hybrid
 
+        if name.startswith("mcp__"):
+            # Policy, approval and backups for these live in the registry.
+            return self.tools.execute(name, arguments)
         if name.startswith("memory_"):
             return self._memory_tool(name, arguments)
         if name in {"graph_search", "explain_symbol"}:

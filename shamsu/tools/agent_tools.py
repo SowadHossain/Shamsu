@@ -1501,6 +1501,16 @@ class AgentToolRegistry:
             )
         return self._scope_expansion_handler(filepath, reason)
 
+    def external_tool_schemas(self) -> list[dict[str, Any]]:
+        """Schemas of the configured MCP servers' tools. Starts the servers."""
+        if not self._mcp.configured:
+            return []
+        return [
+            schema
+            for schema in self._mcp.tool_schemas()
+            if self._tool_is_allowed(str((schema.get("function") or {}).get("name") or ""))
+        ]
+
     def _execute_mcp(self, name: str, arguments: dict[str, Any]) -> ToolResult:
         tool = self._mcp.get_tool(name)
         if tool is None:

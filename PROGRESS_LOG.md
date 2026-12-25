@@ -4,6 +4,14 @@ One entry per completed task, newest at the top. Raw model/test output lives in
 `logs/test-runs/<date>-<task>.log`. Since 2026-12-25 that folder is kept locally
 and not published; older logs are in git history at `cead4b7`.
 
+### 2026-12-25 - Configured MCP tools never reached the default mode
+Files edited: `shamsu/agents/simple_chat.py`, `shamsu/tools/agent_tools.py`,
+`tests/test_mcp_integration.py`
+What changed: tools from `.mcp.json` servers are now offered and callable. At most
+6 are offered per turn, those that best match the request, so a small model is not
+flooded. Approval, deny and read-only rules still apply (audit F14).
+Tests: 3 new, against a real local MCP server | Log: logs/test-runs/2026-12-25-issue-fixes.log
+
 ### 2026-12-25 - The skills switch did nothing in the default mode
 Files edited: `shamsu/agents/simple_chat.py`, `shamsu/skills/cli.py`,
 `tests/test_skills.py`, `tests/test_simple_chat.py`

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import socket
@@ -437,3 +438,88 @@ def test_bad_server_is_reported_without_crashing_other_config(tmp_path: Path) ->
         assert statuses["broken"].error
     finally:
         manager.close()
+
+
+# -- the default chat loop (audit F14) ----------------------------------------
+
+
+def _default_loop(workspace: Path, turns, manager: MCPManager, *, approve: bool, asked=None):
+    from shamsu.agents.simple_chat import SimpleChatLoop
+    from tests.test_simple_chat import FakeClient
+
+    def approval(request) -> bool:
+        if asked is not None:
+            asked.append(request)
+        return approve
+
+    tools = AgentToolRegistry(workspace, approval_func=approval, mcp_manager=manager)
+    return SimpleChatLoop(
+        workspace, client=FakeClient(turns), tools=tools, model_name="qwen3:8b"
+    )
+
+
+def test_the_default_loop_offers_and_calls_configured_tools(tmp_path: Path) -> None:
+    from tests.test_simple_chat import _text, _tool
+
+    manager = MCPManager(tmp_path, config=_config())
+    asked: list = []
+    try:
+        loop = _default_loop(
+            tmp_path,
+            [
+                _tool("mcp__fixture__echo", message="hello"),
+                _tool("mcp__fixture__external_write", value="x"),
+                _text("done"),
+            ],
+            manager,
+            approve=True,
+            asked=asked,
+        )
+        asyncio.run(loop.run("echo hello with the fixture"))
+    finally:
+        manager.close()
+
+    offered = {tool["function"]["name"] for tool in loop.client.calls[0]["tools"]}
+    replies = [m.content for m in loop.state.all_messages if m.role == "tool"]
+    assert {"read_file", "mcp__fixture__echo", "mcp__fixture__external_write"} <= offered
+    assert "connected" in replies[0]
+    assert "wrote:x" in replies[1]
+    assert [request.action_type for request in asked] == ["mcp_tool", "mcp_tool"]
+
+
+def test_a_denied_external_tool_is_not_called_by_the_default_loop(tmp_path: Path) -> None:
+    from tests.test_simple_chat import _text, _tool
+
+    manager = MCPManager(tmp_path, config=_config())
+    called: list = []
+    manager.call = lambda *args: called.append(args)  # type: ignore[method-assign]
+    try:
+        loop = _default_loop(
+            tmp_path,
+            [_tool("mcp__fixture__external_write", value="x"), _text("done")],
+            manager,
+            approve=False,
+        )
+        asyncio.run(loop.run("write x with the fixture"))
+    finally:
+        manager.close()
+
+    reply = next(m.content for m in loop.state.all_messages if m.role == "tool")
+    assert "denied" in reply
+    assert called == []
+
+
+def test_a_long_list_of_external_tools_is_cut_to_the_relevant_ones() -> None:
+    from shamsu.agents.simple_chat import MAX_EXTERNAL_TOOLS, relevant_external_tools
+
+    def schema(name: str, description: str = "") -> dict:
+        return {"type": "function", "function": {"name": name, "description": description}}
+
+    schemas = [schema(f"mcp__big__tool{n}") for n in range(40)]
+    schemas += [schema("mcp__big__create_issue", "Create a new issue in the tracker")]
+
+    chosen = relevant_external_tools(schemas, "create an issue about the login bug", 10_000)
+
+    assert len(chosen) == MAX_EXTERNAL_TOOLS
+    assert chosen[0]["function"]["name"] == "mcp__big__create_issue"
+    assert relevant_external_tools(schemas, "create an issue", 0) == []
