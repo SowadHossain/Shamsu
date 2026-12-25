@@ -21,6 +21,7 @@ The cleanup existed and was correctly written: a `_DETACHED` registry and a
 from __future__ import annotations
 
 import json
+import sys
 import time
 from pathlib import Path
 
@@ -59,7 +60,6 @@ def _launch(workspace: Path, port: int) -> dict:
 # -- the record exists, and outlives this interpreter's memory of it ---------
 
 
-
 def test_a_background_server_is_written_down(workspace):
     record = _launch(workspace, 8941)
     assert record["port"] == 8941
@@ -68,7 +68,6 @@ def test_a_background_server_is_written_down(workspace):
     # Named by pid, so a sweep is a directory listing and two processes can
     # never race on one index file.
     assert (workspace / ".shamsu" / "processes" / f"{record['pid']}.json").is_file()
-
 
 
 def test_a_stranded_server_is_still_findable_after_the_session_dies(workspace, monkeypatch):
@@ -89,7 +88,6 @@ def test_a_stranded_server_is_still_findable_after_the_session_dies(workspace, m
         time.sleep(0.25)
     assert not pid_alive(pid)
     assert background_processes(workspace) == []
-
 
 
 def test_stopping_everything_clears_the_directory(workspace):
@@ -163,6 +161,23 @@ def test_the_detached_launcher_says_whether_it_stayed_up(workspace, tmp_path):
         workspace,
     )
     assert still_running is False
+
+
+@pytest.mark.parametrize(("exit_code", "is_error"), [(3, True), (0, False)])
+def test_a_launch_that_stops_at_once_reports_its_output(workspace, tmp_path, exit_code, is_error):
+    """A server that dies on start must hand its message back as the error; one
+    that simply finishes must not look like it failed."""
+    from shamsu.tools.executor import _run_command_detached
+
+    script = workspace / "boot.py"
+    script.write_text(f"print('port is taken')\nraise SystemExit({exit_code})\n", encoding="utf-8")
+    code, out, err, still_running = _run_command_detached(
+        f'"{sys.executable}" boot.py', workspace, tmp_path / "out.log", 0, workspace
+    )
+
+    assert (code, still_running) == (exit_code, False)
+    assert "port is taken" in out
+    assert ("port is taken" in err) is is_error
 
 
 # -- the port, which is the useful half of the listing -----------------------
