@@ -29,6 +29,9 @@
   <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
   <symbol id="i-copy" viewBox="0 0 24 24"><path d="M9 8h10v12H9zM15 8V4H5v12h4"/></symbol>
   <symbol id="i-web" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c5 5 5 11 0 16-5-5-5-11 0-16z"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.500 6h6l2 2h9v11h-17z"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M9 7 4 12l5 5M4 12h16"/></symbol>
+  <symbol id="i-diff" viewBox="0 0 24 24"><path d="M12 5v8M8 9h8M8 18h8"/></symbol>
   <symbol id="i-book" viewBox="0 0 24 24"><path d="M6 4h12v16l-6-4-6 4z"/></symbol>
 </svg>
 <div id="app">
@@ -45,6 +48,8 @@
   <header id="thread-head">
     <button id="rail-toggle" class="icon-btn" type="button" title="Show or hide chats" aria-label="Show or hide chats" aria-controls="sidebar" aria-expanded="true"><svg aria-hidden="true"><use href="#i-menu"/></svg></button>
     <h1 id="thread-title">New chat</h1><span id="thread-sub"></span>
+    <span class="spacer"></span>
+    <button id="panel-open" class="btn" type="button" aria-controls="panel" aria-expanded="false" title="Changes, files, terminal and preview"><svg aria-hidden="true"><use href="#i-diff"/></svg><span id="panel-label">Changes</span></button>
   </header>
   <div id="banner" hidden><svg aria-hidden="true"><use href="#i-warn"/></svg><p id="runtime-message" role="status"></p><button id="runtime-setup" type="button" class="btn">Set up</button></div>
   <div id="scroller"><div id="conversation"><div class="welcome"><h2>Connecting to Shamsu</h2></div></div></div>
@@ -73,6 +78,39 @@
     <button class="starter" type="button" data-prompt="Review this project for correctness and explain the highest priority issues. Do not modify files."><svg aria-hidden="true"><use href="#i-search"/></svg>Review the code without changing it</button>
   </div>
 </main>
+<aside id="panel" aria-label="Project panel" hidden>
+  <div class="tabs">
+    <button id="panel-back" class="icon-btn" type="button" title="Back to chat" aria-label="Back to chat"><svg aria-hidden="true"><use href="#i-back"/></svg></button>
+    <div id="panel-tabs" role="tablist" aria-label="Project panel">
+      <button id="tab-changes" type="button" role="tab" aria-controls="pane-changes">Changes</button>
+      <button id="tab-files" type="button" role="tab" aria-controls="pane-files">Files</button>
+      <button id="tab-terminal" type="button" role="tab" aria-controls="pane-terminal">Terminal</button>
+      <button id="tab-preview" type="button" role="tab" aria-controls="pane-preview">Preview</button>
+    </div>
+  </div>
+  <div id="panel-alert" role="status" hidden><span>Shamsu needs your permission.</span><button id="panel-alert-open" class="btn small" type="button">Open chat</button></div>
+  <section id="pane-changes" class="pane" role="tabpanel" aria-labelledby="tab-changes">
+    <div id="changes-list" class="pane-scroll"></div>
+    <form id="commit-form" class="pane-foot" autocomplete="off" hidden><label class="visually-hidden" for="commit-message">Commit message</label><input id="commit-message" placeholder="Describe these changes"><button id="commit" class="btn primary" type="submit">Commit</button></form>
+    <div id="keep-bar" class="pane-foot" hidden><p class="note">This project does not use Git, so these are Shamsu's own edits.</p><button id="keep" class="btn" type="button" data-title="Accept these changes and clear the list">Keep all</button></div>
+  </section>
+  <section id="pane-files" class="pane" role="tabpanel" aria-labelledby="tab-files" hidden>
+    <div id="files-tree" class="pane-scroll"></div>
+    <div id="file-view" hidden>
+      <div class="file-bar"><button id="file-back" class="icon-btn" type="button" title="All files" aria-label="All files"><svg aria-hidden="true"><use href="#i-back"/></svg></button><span id="file-title" class="mono file-name"></span><button id="file-mention" class="btn small" type="button" title="Put this file's name in your message">Add to message</button></div>
+      <div id="file-body" class="pane-scroll"></div>
+    </div>
+  </section>
+  <section id="pane-terminal" class="pane" role="tabpanel" aria-labelledby="tab-terminal" hidden>
+    <div id="jobs" class="pane-scroll"></div>
+    <form id="command-form" class="pane-foot" autocomplete="off"><label id="command-folder" class="mono" for="command">$</label><input id="command" class="mono" aria-label="Command" placeholder="Type a command" autocapitalize="off" spellcheck="false"><button class="btn" type="submit">Run</button></form>
+  </section>
+  <section id="pane-preview" class="pane" role="tabpanel" aria-labelledby="tab-preview" hidden>
+    <form id="address-form" class="pane-head" autocomplete="off"><label class="visually-hidden" for="address">Address</label><input id="address" class="mono" inputmode="url" placeholder="localhost:3000" autocapitalize="off" spellcheck="false"><button class="btn" type="submit">Reload</button></form>
+    <div id="preview-note" class="pane-note"></div>
+    <iframe id="preview-frame" title="Your app" sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-downloads" referrerpolicy="no-referrer" hidden></iframe>
+  </section>
+</aside>
 </div>
 <div id="drawer" class="drawer" hidden>
   <div id="drawer-scrim"></div>
@@ -147,9 +185,10 @@
     </div>
   </section>
 </div>
-<div id="toast" hidden><span id="toast-text" role="status" aria-live="polite"></span><button id="toast-close" class="icon-btn" type="button" aria-label="Dismiss"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
+<div id="toast" hidden><span id="toast-text" role="status" aria-live="polite"></span><button id="toast-action" class="btn small" type="button" hidden></button><button id="toast-close" class="icon-btn" type="button" aria-label="Dismiss"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
 <dialog id="project-dialog" aria-labelledby="project-dialog-title"><form id="project-form"><h2 id="project-dialog-title">Add a project</h2><p id="project-help">Paste the full path of a folder on this computer.</p><label for="project-path">Folder path</label><input id="project-path" name="path" autocomplete="off" spellcheck="false" required><label class="check-label" for="project-create" hidden><input id="project-create" type="checkbox">Create this folder if it does not exist</label><p id="project-error" class="field-error" role="alert"></p><div class="row"><button type="button" class="btn" id="project-cancel">Cancel</button><button type="submit" class="btn primary" id="project-submit">Add project</button></div></form></dialog>
 <dialog id="connect-dialog" aria-labelledby="connect-title"><form id="connect-form"><h2 id="connect-title">Connect to Shamsu</h2><p>This page needs an access token. It is in the link Shamsu printed when it started.</p><label for="access-token">Access token</label><input id="access-token" type="password" autocomplete="off" required><p id="connect-error" class="field-error" role="alert"></p><div class="row"><button class="btn primary" type="submit">Connect</button></div></form></dialog>
+<script src="./panel.js"></script>
 <script src="./app.js"></script>
 </body>
 </html>

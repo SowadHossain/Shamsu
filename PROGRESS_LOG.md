@@ -4,6 +4,25 @@ One entry per completed task, newest at the top. Raw model/test output lives in
 `logs/test-runs/<date>-<task>.log`. Since 2026-12-25 that folder is kept locally
 and not published; older logs are in git history at `cead4b7`.
 
+### 2026-12-26 - New web page, part 2: changes, undo, commit, files, terminal, preview
+Files edited: `shamsu/webui/{changes,files,terminal}.py` and `static/panel.js` (new),
+`shamsu/webui/server.py`, `shamsu/webui/static/{app.html,app.css,app.js,tokens.css}`,
+`shamsu/patch/rollback.py`, `README.md`, `tests/test_web_panel.py` (new),
+`tests/test_web_service_browser.py`
+What changed: the web page has a side panel. Changes lists every uncommitted file, or
+Shamsu's own edits when the project has no Git. Undo takes back Shamsu's edits to one
+file, can be reversed, and refuses when it would lose an edit made by hand or go behind
+the last commit. Commit takes exactly the files shown and never ones that may hold
+passwords. A command typed in the Terminal runs without asking again; the ones Shamsu
+refuses for everyone are still refused. Undo and commit wait while Shamsu is working.
+Known limits: Preview cannot show apps that forbid it (Django by default) or apps inside
+Docker. A command that asks a question gets no answer. Not tried with a real model.
+Tests: full suite of 4712 on Windows, 4709 passed, 2 skipped, 1 failed: a new test pressed
+Undo in the moment before the task had ended. Undo, Commit and Keep now wait for that, and
+the web, undo and patch tests were rerun on the final code: 179 passed, 1 skipped. 44 new, 3
+of them in a real browser
+| Log: logs/test-runs/2026-12-26-web-panel.log
+
 ### 2026-12-25 - New web page, part 1: layout, chat, permissions, light mode
 Files edited: `shamsu/webui/static/{app.html,app.css,app.js,tokens.css}`, `theme.js` (new),
 `base.css` (removed), `shamsu/webui/{api,server}.py`, `shamsu/control/runner.py`,

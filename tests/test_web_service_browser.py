@@ -296,3 +296,101 @@ def test_the_chosen_look_is_kept(standalone):
         page.get_by_role("button", name="Same as computer", exact=True).click()
         assert page.evaluate(background) == dark
         browser.close()
+
+
+def test_the_side_panel_shows_undoes_and_runs_things(standalone):
+    url, projects, _, release, _ = standalone
+    release.set()
+    made = projects / "browser-project" / "verified.txt"
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page(viewport={"width": 1400, "height": 800})
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        _send_first_task(page, url)
+        page.get_by_text("The task is complete.").wait_for(timeout=SLOW_START_SECONDS * 1000)
+
+        page.get_by_role("button", name="1 file +1").click(timeout=20000)
+        assert "The standalone worker finished." in page.locator(".changed .add").inner_text()
+        # The answer shows a moment before the task has ended, and Undo waits for that.
+        page.wait_for_function("!state.running && !state.runningChats.size", timeout=SLOW_START_SECONDS * 1000)
+        page.evaluate("noteRunning([{session_id: 'x', workspace_id: state.workspace.id}])")
+        undo = page.get_by_role("button", name="Undo Shamsu's changes to verified.txt")
+        assert undo.is_disabled()
+        page.evaluate("noteRunning([])")
+        undo.click()
+        page.get_by_text("Nothing to review", exact=False).wait_for(timeout=20000)
+        assert not made.exists()
+        page.get_by_role("button", name="Put back", exact=True).click()
+        page.locator(".changed").wait_for(timeout=20000)
+        assert made.read_text() == "The standalone worker finished.\n"
+
+        page.get_by_role("tab", name="Files").click()
+        page.locator("#files-tree").get_by_role("button", name="verified.txt").click()
+        page.get_by_role("button", name="Add to message").click()
+        assert page.get_by_label("Message", exact=True).input_value() == "verified.txt "
+
+        page.get_by_role("tab", name="Terminal").click()
+        page.get_by_label("Command", exact=True).fill("echo from the page")
+        page.keyboard.press("Enter")
+        page.locator(".job pre", has_text="from the page").wait_for(timeout=20000)
+        page.locator(".job-state", has_text="Done").wait_for(timeout=20000)
+
+        # Too narrow for both: the panel takes over, and gives the chat back.
+        page.set_viewport_size({"width": 390, "height": 800})
+        assert not page.get_by_label("Message", exact=True).is_visible()
+        assert page.evaluate("document.documentElement.scrollWidth - innerWidth") == 0
+        page.get_by_role("button", name="Back to chat").click()
+        assert page.get_by_label("Message", exact=True).is_visible()
+        assert errors == []
+        browser.close()
+
+
+def test_a_permission_is_announced_while_the_panel_covers_the_chat(standalone):
+    from shamsu.control.store import ControlStore
+
+    url, projects, _, release, tmp_path = standalone
+    release.set()
+    store = ControlStore(tmp_path / "home" / "control.db")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page(viewport={"width": 390, "height": 800})
+        page.goto(url)
+        page.get_by_role("button", name="Add your first project").click()
+        page.get_by_label("Folder path", exact=True).fill("browser-project")
+        page.get_by_label("Create this folder if it does not exist").check()
+        page.get_by_role("button", name="Add project", exact=True).click()
+        page.get_by_role("button", name="Changes", exact=True).click()
+        store.raise_approval(
+            workspace=projects / "browser-project", session_id="chat", action_type="run_command",
+            description="Run command: npm test", risk_level="medium", preview="npm test", timeout_seconds=120,
+        )
+        page.get_by_role("button", name="Open chat").click(timeout=20000)
+        page.get_by_role("button", name="Allow once", exact=True).click(timeout=20000)
+        browser.close()
+
+
+def test_code_colours_never_change_the_text(standalone):
+    url, _, _, release, _ = standalone
+    release.set()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.goto(url)
+        page.wait_for_function("typeof diffView === 'function'")
+        lines = [
+            'def total(a, b=1.5):  # "sum"', "x = 'it\\'s' + \"<b>\"", "return subtotal - 10", "\tif (a) { b() } // no",
+            'un"closed string', "`a${b}`", "", "/* one */ const y = 0x1F;",
+        ]
+        seen = page.evaluate("""(lines) => {
+          const text = (nodes) => { const box = document.createElement('div'); box.append(...nodes); return box; };
+          const same = lines.every((line) => ['a.py', 'a.js', 'a.sql', 'a.html', 'a.md', ''].every((path) => text(colourCode(line, path)).textContent === line));
+          const words = [...text(colourCode(lines[0], 'a.py')).querySelectorAll('span')].map((n) => `${n.className}:${n.textContent}`);
+          const view = diffView([{kind:'del', num:1, text:'return price - off - off', mark:[12, 18]}], 'a.py');
+          return {same, words, marked:[...view.querySelectorAll('mark')].map((n) => n.textContent).join(''), line:view.textContent};
+        }""", lines)
+        assert seen["same"] is True
+        assert seen["words"] == ["c-word:def", "c-call:total", "c-num:1.5", 'c-note:# "sum"']
+        assert seen["marked"] == " - off"
+        assert seen["line"] == "1- return price - off - off"
+        browser.close()

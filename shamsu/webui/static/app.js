@@ -348,6 +348,7 @@ function selectWorkspace(workspace, updateHistory = true) {
   setHome(true);
   autoGrow();
   updateButtons();
+  panelProject();
   if (updateHistory) rememberLocation(workspace.id, "");
 }
 
@@ -401,6 +402,7 @@ async function openSession(session, workspace, updateHistory = true) {
   const loading = make("p", "note", "Loading chat");
   el("conversation").replaceChildren(loading);
   setHome(false);
+  panelProject();
   if (updateHistory) rememberLocation(workspace.id, session.session_id);
   try {
     const { messages, stream_cursor } = await api(`${base}/messages`);
@@ -652,7 +654,7 @@ function stepRow(step) {
     step.state === "doing" ? make("span", "spinner") : icon(glyph), text, side);
   const item = make("li", failed ? "step failed" : "step");
   item.dataset.state = step.state;
-  item.append(rows.length ? make("details", "", line, diffView(rows)) : line);
+  item.append(rows.length ? make("details", "", line, diffView(rows, step.target)) : line);
   // The rest of the message is advice written for the model, not for you.
   if (failed && step.detail) item.append(make("p", "step-why", step.detail.split(/(?<=[.!?])\s/)[0]));
   return item;
@@ -701,7 +703,7 @@ function markChangedWords(rows) {
   }
 }
 
-function diffView(rows) {
+function diffView(rows, path) {
   const view = make("div", "diff");
   view.tabIndex = 0;
   view.setAttribute("aria-label", "Changes");
@@ -709,11 +711,10 @@ function diffView(rows) {
   for (const row of rows) {
     if (row.kind === "gap") { view.append(make("div", "gap", row.text)); continue; }
     const sign = { add: "+", del: "-", same: " " }[row.kind];
-    const line = make("div", row.kind, make("span", "num", String(row.num)), `${sign} `);
+    const code = make("span", "", ...colourCode(row.text, path));
     const [from, to] = row.mark || [0, 0];
-    if (to > from) line.append(row.text.slice(0, from), make("mark", "", row.text.slice(from, to)), row.text.slice(to));
-    else line.append(row.text);
-    view.append(line);
+    if (to > from) markRange(code, from, to);
+    view.append(make("div", row.kind, make("span", "num", String(row.num)), `${sign} `, code));
   }
   return view;
 }
@@ -774,6 +775,7 @@ function handleEvent(event) {
         tool: data.tool, target: data.target, ms: data.duration_ms, diff: data.diff,
         detail: data.message, state: data.ok ? "done" : "failed",
       });
+      if (data.diff || data.tool === "run_command") loadChanges();
       break;
     case "error":
       liveTurn().querySelector(".body").append(make("p", "problem", withoutErrorType(event.text)));
@@ -791,6 +793,7 @@ function handleEvent(event) {
       state.pendingPrompts = state.pendingPrompts.filter((item) => !item.echoed);
       refreshQueue();
       reloadGroup(state.workspace.id);
+      loadChanges();
       break;
     default:
       return;
@@ -809,6 +812,7 @@ function setRunning(running) {
   state.running = running;
   if (!running) el("stop").disabled = false;
   updateButtons();
+  paintBusy();
 }
 
 /* Stop while it works, Send once there is something to send - a message sent
@@ -899,13 +903,16 @@ async function send(event) {
   }
 }
 
-function notice(message, bad) {
+function notice(message, bad, action) {
+  const button = el("toast-action");
+  button.hidden = !action;
+  if (action) { button.textContent = action[0]; button.onclick = () => { el("toast").hidden = true; action[1](); }; }
   el("toast-text").textContent = message;
   el("toast").classList.toggle("bad", Boolean(bad));
   el("toast").hidden = false;
   clearTimeout(notice.timer);
   // A problem stays until it is dismissed; good news does not need reading twice.
-  if (!bad) notice.timer = setTimeout(() => { el("toast").hidden = true; }, 5000);
+  if (!bad) notice.timer = setTimeout(() => { el("toast").hidden = true; }, action ? 12000 : 5000);
 }
 
 function autoGrow() {
@@ -976,6 +983,7 @@ function noteRunning(running) {
   }
   state.runningChats = now;
   paintDots();
+  paintBusy();
 }
 
 function renderApprovals() {
@@ -983,6 +991,7 @@ function renderApprovals() {
   const key = `${here}|${state.approvals.map((item) => item.approval_id).join()}`;
   if (key === state.approvalsShown) return;
   state.approvalsShown = key;
+  el("panel-alert").hidden = !state.approvals.length;
   const wasAtBottom = isAtBottom();
   el("approval-list").replaceChildren(...state.approvals.map(approvalCard));
   if (wasAtBottom) scrollToBottom(true);
@@ -1824,6 +1833,7 @@ function wire() {
     }
     if (event.key !== "Escape") return;
     if (!el("drawer").hidden) closeSettings();
+    else if (panel.open && !roomForBoth.matches && !el("app").classList.contains("rail-open")) closePanel();
     closeMobileRail();
   });
   narrow.addEventListener("change", fitRail);
@@ -1834,6 +1844,7 @@ async function boot() {
   state.token = resolveToken();
   fitRail();
   wire();
+  wirePanel();
   await connectWorkbench();
   setInterval(refreshQueue, QUEUE_POLL_MS);
   setInterval(pollApprovals, APPROVAL_POLL_MS);

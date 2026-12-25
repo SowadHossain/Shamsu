@@ -25,7 +25,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from shamsu.runtime import workspaces as registry
-from shamsu.webui import api, sse
+from shamsu.webui import api, changes, files, sse, terminal
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -111,6 +111,7 @@ class WebPortal:
         # create files under the install home.
         self._runner = runner
         self._runner_lock = threading.Lock()
+        self.terminal = terminal.Terminal()
         if self.workspace is not None:
             registry.remember_workspace(self.workspace)
 
@@ -139,6 +140,7 @@ class WebPortal:
         thread, self._thread = self._thread, None
         if thread is not None:
             thread.join(timeout=5)
+        self.terminal.stop_all()
 
     @property
     def port(self) -> int:
@@ -252,6 +254,8 @@ def _build_handler(portal: WebPortal):
             # No CORS headers at all, deliberately: nothing off this origin has
             # any business reading it.
             self.send_header("X-Content-Type-Options", "nosniff")
+            # The Preview tab shows other people's pages. None may show this one.
+            self.send_header("X-Frame-Options", "DENY")
             self.end_headers()
             self.wfile.write(body)
 
@@ -316,7 +320,7 @@ def _build_handler(portal: WebPortal):
             if path in ("/", "/index.html"):
                 self._serve_static("app.html", "text/html; charset=utf-8")
                 return
-            if path in ("/app.css", "/app.js", "/tokens.css", "/theme.js"):
+            if path in ("/app.css", "/app.js", "/panel.js", "/tokens.css", "/theme.js"):
                 self._serve_static(
                     path.lstrip("/"),
                     "text/css; charset=utf-8"
@@ -337,6 +341,8 @@ def _build_handler(portal: WebPortal):
                 self._route_api(path, query)
             except api.NotFound as exc:
                 self._error(404, str(exc))
+            except ValueError as exc:
+                self._error(400, str(exc))
             except ConnectionError:
                 # The browser navigated away mid-stream. Not an error, and
                 # there is nothing left to send a status code TO.
@@ -469,6 +475,13 @@ def _build_handler(portal: WebPortal):
                 self._json({"session": session}, status=201)
                 return
 
+            if len(parts) >= 3 and parts[0] == "workspaces" and parts[2] != "sessions":
+                workspace = api.workspace_for_id(parts[1], portal.workspaces())
+                payload = _panel_action(portal, workspace, parts[2:], body)
+                if payload is not None:
+                    self._json(payload)
+                    return
+
             if len(parts) == 5 and parts[0] == "workspaces" and parts[2] == "sessions":
                 workspace = api.workspace_for_id(parts[1], portal.workspaces())
                 session_id, leaf = parts[3], parts[4]
@@ -550,6 +563,12 @@ def _build_handler(portal: WebPortal):
                 workspace = api.workspace_for_id(parts[1], portal.workspaces())
                 self._json(api.sessions_payload(workspace))
                 return
+            if len(parts) >= 3 and parts[0] == "workspaces" and parts[2] != "sessions":
+                workspace = api.workspace_for_id(parts[1], portal.workspaces())
+                payload = _panel_view(portal, workspace, parts[2:], query)
+                if payload is not None:
+                    self._json(payload)
+                    return
             # A session is addressed THROUGH its workspace. The first version
             # resolved every session against the portal's own workspace, so
             # opening a thread in any other project looked up an id that was
@@ -646,6 +665,55 @@ def _build_handler(portal: WebPortal):
             self._send(200, path.read_bytes(), content_type)
 
     return Handler
+
+
+def _panel_view(portal: WebPortal, workspace: Path, parts: list[str], query: dict) -> dict | None:
+    """What the side panel shows for one project: changes, files, terminal, preview."""
+
+    def asked(name: str) -> str:
+        return (query.get(name) or [""])[0]
+
+    if parts == ["changes"]:
+        return changes.changes_payload(workspace)
+    if parts == ["files"]:
+        return files.list_folder(workspace, asked("path"))
+    if parts == ["file"]:
+        return files.read_file(workspace, asked("path"))
+    if parts == ["terminal"]:
+        return portal.terminal.listing(workspace)
+    if parts == ["preview"]:
+        return terminal.preview_payload(portal.terminal, workspace)
+    if parts == ["preview", "check"]:
+        return terminal.check_page(asked("url"))
+    return None
+
+
+def _panel_action(portal: WebPortal, workspace: Path, parts: list[str], body: dict) -> dict | None:
+    if parts == ["terminal"]:
+        return portal.terminal.run(
+            workspace, str(body.get("command") or ""), str(body.get("folder") or "")
+        )
+    if parts == ["terminal", "stop"]:
+        return {"stopped": portal.terminal.stop(workspace, str(body.get("id") or ""))}
+    if parts not in (["changes", "undo"], ["changes", "redo"], ["changes", "keep"], ["changes", "commit"]):
+        return None
+    # Taking files away from under a running turn would make it work from what
+    # it no longer has.
+    here = api.workspace_id(workspace)
+    if any(item["workspace_id"] == here for item in api.approvals_payload(portal.runner.store)["running"]):
+        raise ValueError("Shamsu is working in this project. Wait until it is done, or stop it first.")
+    if parts[1] == "undo":
+        return changes.undo(workspace, str(body.get("path") or ""))
+    if parts[1] == "redo":
+        changes.rollback.redo(workspace, str(body.get("id") or ""))
+    elif parts[1] == "keep":
+        changes.keep_all(workspace)
+    else:
+        paths = body.get("paths")
+        if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
+            raise ValueError("paths must be a list of file names")
+        return changes.commit(workspace, str(body.get("message") or ""), paths)
+    return {"done": True}
 
 
 def _apply_settings(body: dict) -> dict:

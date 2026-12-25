@@ -12,6 +12,11 @@ files, and session state run independently of the interactive CLI. See
 [standalone deployment](DEPLOYMENT.md) for setup, host project mounts, GPU support,
 and the native `python -m shamsu.webui` entry point.
 
+Next to the chat, the page has a side panel for the open project: what changed
+(with undo per file, and commit when the project uses Git), its files, a
+terminal, and a preview of the running app. Preview needs a browser on the
+computer where the app runs, so it does not reach apps started inside Docker.
+
 See [context and project memory](MEMORY_CONTEXT.md) for prompt budgeting,
 shared SQLite memory, automatic migration, and supported note editing.
 
