@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
+import httpx
 from prompt_toolkit import PromptSession
 from prompt_toolkit.completion import Completer, Completion, ThreadedCompleter
 from prompt_toolkit.history import InMemoryHistory
@@ -1699,6 +1700,15 @@ def _run_request(coro: Any, console: Console | None = None) -> bool:
     return runner.run(coro)
 
 
+@contextlib.contextmanager
+def _keep_session_alive(console: Console, session_logger: SessionLogger | None):
+    """Report a typed command's failure instead of ending the terminal with it."""
+    try:
+        yield
+    except Exception as exc:  # noqa: BLE001 - the session must outlive any command
+        _report_request_error(exc, console, session_logger)
+
+
 def _report_request_error(
     exc: Exception,
     console: Console,
@@ -1716,6 +1726,11 @@ def _report_request_error(
             f"{exc}\n\n"
             "The model stopped producing output. Check that Ollama is still running "
             "(`ollama ps`), or raise SHAMSU_LLM_IDLE_TIMEOUT if this machine is just slow."
+        )
+    elif isinstance(exc, (httpx.ConnectError, ConnectionError)):
+        body = (
+            "SHAMSU could not reach the model server. Start Ollama, then run that again.\n\n"
+            f"({type(exc).__name__}: {exc})"
         )
     else:
         body = (
@@ -7050,27 +7065,34 @@ def main(argv: list[str] | None = None) -> None:
             )
             continue
         if lowered_input.startswith("generate-prd "):
-            _run_request(_handle_generate_prd(normalized_input, workspace, console, session_logger))
+            with _keep_session_alive(console, session_logger):
+                _run_request(
+                    _handle_generate_prd(normalized_input, workspace, console, session_logger)
+                )
             continue
         if lowered_input.startswith("models"):
             _handle_models(normalized_input, console, workspace)
             continue
         if lowered_input.startswith("web "):
-            _handle_web(
-                normalized_input,
-                console,
-                web_tool,
-                _make_llm_manager(session_logger, console, workspace),
-            )
+            with _keep_session_alive(console, session_logger):
+                _handle_web(
+                    normalized_input,
+                    console,
+                    web_tool,
+                    _make_llm_manager(session_logger, console, workspace),
+                )
             continue
         if lowered_input.startswith("browse "):
             _handle_browse(normalized_input, console, browser_tool)
             continue
         if lowered_input.startswith("django"):
             if lowered_input.startswith("django fix-tests"):
-                _run_request(
-                    _handle_django_fix_tests(normalized_input, workspace, console, session_logger)
-                )
+                with _keep_session_alive(console, session_logger):
+                    _run_request(
+                        _handle_django_fix_tests(
+                            normalized_input, workspace, console, session_logger
+                        )
+                    )
             else:
                 _handle_django(normalized_input, workspace, console, session_logger=session_logger)
             continue

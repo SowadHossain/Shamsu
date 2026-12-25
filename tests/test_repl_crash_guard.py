@@ -15,7 +15,10 @@ from __future__ import annotations
 
 import asyncio
 import io
+import os
 import signal
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -91,6 +94,44 @@ def test_resolve_proceed_survives_a_failing_plan(tmp_path: Path, monkeypatch):
     assert "Request failed" in out
     # The pending action was consumed - a retry won't ghost-execute it.
     assert logger.get_pending_action().get("awaiting") != "plan_approval"
+
+
+def test_a_command_that_needs_the_model_does_not_end_the_terminal_without_it(tmp_path: Path):
+    """`/django fix-tests` with Ollama stopped used to close the whole terminal
+    with a traceback, so the next line was never read."""
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "manage.py").write_text('raise SystemExit("ERROR: boom")\n', encoding="utf-8")
+
+    result = subprocess.run(
+        [sys.executable, "-m", "shamsu.cli.repl", "--workspace", str(project)],
+        input="/django fix-tests\n/skills list\n/exit\n",
+        cwd=Path(__file__).resolve().parents[1],
+        env={
+            **os.environ,
+            "SHAMSU_HOME": str(tmp_path / "home"),
+            "OLLAMA_HOST": "127.0.0.1:9",
+            "PYTHONUTF8": "1",
+        },
+        capture_output=True,
+        encoding="utf-8",
+        timeout=100,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr[-2000:]
+    after = result.stdout.partition("Request failed")[2]
+    assert "Start Ollama" in after
+    assert "frontend" in after.lower(), "the next command has to run"
+
+
+def test_an_unguarded_command_failure_is_reported_and_goes_no_further():
+    console = _console()
+
+    with repl._keep_session_alive(console, None):
+        raise ConnectionError("refused")
+
+    assert "Start Ollama" in console.file.getvalue()
 
 
 # --- Ctrl+C cancels the operation, not the session ----------------------------
