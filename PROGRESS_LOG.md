@@ -4,6 +4,17 @@ One entry per completed task, newest at the top. Raw model/test output lives in
 `logs/test-runs/<date>-<task>.log`. Since 2026-12-25 that folder is kept locally
 and not published; older logs are in git history at `cead4b7`.
 
+### 2026-12-25 - Two edit tools ignored deny, dry-run, read-only and undo
+Files edited: `shamsu/tools/agent_tools.py`, `shamsu/agents/simple_chat.py`,
+`shamsu/action_ledger/ledger.py`, `tests/test_write_policy.py` (new),
+`tests/test_trace_output.py`
+What changed: `append_file` and `replace_symbol` wrote straight to disk. They now
+go through `AgentToolRegistry.commit_text`, with the same policy, approval, backup
+and journal as `write_file`, so `/undo` works on them. An edit the harness reverts
+is now recorded as rolled back, not applied (audit F01, F02, F08).
+Tests: 52 new, every writing tool under deny, dry-run, read-only, scoped and allow,
+judged by the files on disk | Log: logs/test-runs/2026-12-25-issue-fixes.log
+
 ### 2026-12-25 - Junk files removed from the repo
 Files edited: 98 files untracked or deleted (`logs/`, raw logs in `reports/`,
 `legacy-code/`, `.hallmark/`, `.coverage`, `.mcp.json`, `other peoples work/`, the

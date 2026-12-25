@@ -4329,43 +4329,6 @@ class SimpleChatLoop:
         except Exception:
             pass
 
-    #: Writing tools this loop executes itself, in `_execute`, instead of
-    #: handing to the registry. The registry journals a mutation for everything
-    #: it runs; these had nobody doing it, so a file they changed never reached
-    #: `summary.json:changed_files` - and a turn whose only edit was a
-    #: `replace_symbol` reported that nothing happened. Live 2026-08-21: calc.py
-    #: was correctly fixed and the run closed "failed" with `changed_files: []`.
-    _SELF_EXECUTED_WRITERS = frozenset({"replace_symbol", "append_file"})
-
-    def _ledger_mutation(
-        self, name: str, arguments: dict[str, Any], result: ToolResult
-    ) -> None:
-        """Journal a write this loop performed itself.
-
-        Deliberately narrow: anything the registry ran has already recorded its
-        own mutation with real hashes and a rollback, and a second record would
-        double-count the file in every changed-files list."""
-        if self.action_ledger is None or name not in self._SELF_EXECUTED_WRITERS:
-            return
-        path = str(
-            (result.data or {}).get("resolved_filepath")
-            or arguments.get("filepath")
-            or ""
-        ).strip()
-        if not path:
-            return
-        try:
-            self.action_ledger.log_mutation_finished(
-                f"txn_{name}_{self._event_seq}",
-                "applied",
-                [path],
-                # No transaction and no backup: this write went straight to
-                # disk, so promising a rollback would be a lie.
-                rollback_available=False,
-            )
-        except Exception:
-            pass
-
     def _ledger_tool_call(self, name: str, arguments: dict[str, Any]) -> str:
         if self.action_ledger is None:
             return ""
@@ -5465,7 +5428,6 @@ class SimpleChatLoop:
                     self._ranges_sent.clear()
             if name in WRITING_TOOLS:
                 if result.ok:
-                    self._ledger_mutation(name, arguments, result)
                     # The world moved. A patch that could not match before may
                     # match now that this file has actually changed, so its
                     # remembered failures stop being true.
@@ -6065,14 +6027,14 @@ class SimpleChatLoop:
             self._note_partial_read(arguments, result)
             self._record_range_sent(arguments, result)
         if before is not None and result.ok:
-            erased = self._erased_a_definition(name, arguments, before)
+            erased = self._erased_a_definition(name, arguments, before, result)
             if erased is not None:
                 return erased
             return self._with_diff(arguments, before, result)
         return result
 
     def _erased_a_definition(
-        self, name: str, arguments: dict[str, Any], before: str
+        self, name: str, arguments: dict[str, Any], before: str, result: ToolResult
     ) -> ToolResult | None:
         """Put the file back if the edit removed the last of something.
 
@@ -6097,9 +6059,9 @@ class SimpleChatLoop:
         erased = _symbols_erased(before, after, target.suffix)
         if not erased:
             return None
-        try:
-            target.write_text(before, encoding="utf-8", newline="")
-        except OSError:
+        transaction_id = str((result.data or {}).get("transaction_id") or "")
+        restored = bool(transaction_id) and self.tools.undo_mutation(transaction_id)[0]
+        if not restored:
             # Could not undo it. Say so loudly rather than reporting a refusal
             # that did not happen - the file really is changed.
             return ToolResult(
@@ -6281,6 +6243,9 @@ class SimpleChatLoop:
         content = arguments.get("content")
         if not path or not isinstance(content, str) or not content:
             return ToolResult(False, "append_file needs a filepath and content.", {})
+        refused = self.tools.refuse_write("append to", path)
+        if refused is not None:
+            return refused
         try:
             target = self.tools.sandbox.validate(path)
         except Exception as exc:  # noqa: BLE001 - the sandbox owns this refusal
@@ -6294,12 +6259,23 @@ class SimpleChatLoop:
                 return ToolResult(False, f"Could not read {path}: {exc}", {"filepath": path})
         joiner = "" if (not before or before.endswith(chr(10))) else chr(10)
         healthy = existed and bool(before.strip()) and check_file(target).status != VERIFY_PROBLEM
-        try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(before + joiner + content, encoding="utf-8", newline="")
-        except OSError as exc:
-            return ToolResult(False, f"Could not write {path}: {exc}", {"filepath": path})
-        broke = self._append_broke_it(target, healthy)
+        written = self.tools.commit_text(
+            path,
+            before + joiner + content,
+            tool="append_file",
+            action="append to" if existed else "create",
+            preview=content,
+            broke=lambda written_file: self._append_broke_it(written_file, healthy),
+        )
+        data = written.data or {}
+        broke = str(data.get("would_break") or "")
+        if broke and not data.get("rolled_back"):
+            return ToolResult(
+                False,
+                f"{path} was broken by that append and could NOT be restored: {broke}. "
+                "Check the file before going further.",
+                data,
+            )
         if broke:
             # Put it back. Live 2026-08-20 on qwen2.5-coder:3b, the model was
             # shown a REPLACEMENT for `takeDamage` and appended it to the end of
@@ -6314,10 +6290,6 @@ class SimpleChatLoop:
             # and is rolled back. Silent when the file was ALREADY failing,
             # because a file being built in sections is failing by design and
             # refusing to grow it would break chunked writing entirely.
-            try:
-                target.write_text(before, encoding="utf-8", newline="")
-            except OSError:
-                pass
             return ToolResult(
                 False,
                 f"NOT APPENDED - {path} is back as it was.{chr(10) * 2}"
@@ -6328,13 +6300,15 @@ class SimpleChatLoop:
                 "section and wrong for a rewrite.",
                 {"filepath": path, "would_break": broke, "rolled_back": True},
             )
+        if not written.ok or data.get("dry_run"):
+            return written
         added = content.count(chr(10)) + 1
         total = (before + joiner + content).count(chr(10)) + 1
         return ToolResult(
             True,
             f"Appended {added} line(s) to {path}; it is now {total} lines."
             + ("" if existed else " (the file did not exist and was created)"),
-            {"filepath": path, "added_lines": added, "total_lines": total},
+            {**data, "filepath": path, "added_lines": added, "total_lines": total},
         )
 
     def _outline_instead_of_body(
@@ -7230,6 +7204,9 @@ class SimpleChatLoop:
         # upstream by `_refuse_truncated_write`, so the truncation case cannot
         # reach this branch.
         deleting = not content.strip()
+        refused = self.tools.refuse_write("edit", path)
+        if refused is not None:
+            return refused
         try:
             target = self.tools.sandbox.validate(path)
         except Exception as exc:  # noqa: BLE001 - the sandbox owns this refusal
@@ -7348,10 +7325,15 @@ class SimpleChatLoop:
                 "again.",
                 {"filepath": path, "symbol": found.name, "would_break": broke},
             )
-        try:
-            target.write_text(body, encoding="utf-8", newline="")
-        except OSError as exc:
-            return ToolResult(False, f"Could not write {path}: {exc}", {"filepath": path})
+        written = self.tools.commit_text(
+            path,
+            body,
+            tool="replace_symbol",
+            action="edit",
+            preview=f"Delete {found.name}" if deleting else replacement,
+        )
+        if not written.ok or (written.data or {}).get("dry_run"):
+            return written
 
         note = " (re-indented to match the original)" if reindented else ""
         was = found.lines
@@ -7375,6 +7357,7 @@ class SimpleChatLoop:
                 "occurrence": matches.index(found) + 1,
                 "definition_count": len(matches),
                 "reindented": reindented,
+                "transaction_id": (written.data or {}).get("transaction_id", ""),
             },
         )
         return self._with_diff(arguments, original, result)

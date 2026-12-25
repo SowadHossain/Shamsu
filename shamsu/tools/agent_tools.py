@@ -2345,6 +2345,154 @@ class AgentToolRegistry:
             },
         )
 
+    def refuse_write(self, action: str, filepath: str) -> ToolResult | None:
+        """This request's policy answer for a write, before anything is read."""
+        if self._read_only:
+            return self._read_only_refusal(action, filepath or "the file")
+        return self._outside_allowed_scope(self._scoped_write_path(filepath))
+
+    def commit_text(
+        self,
+        filepath: str,
+        content: str,
+        *,
+        tool: str,
+        action: str,
+        preview: str,
+        broke: Callable[[Path], str] | None = None,
+    ) -> ToolResult:
+        """Write a whole file whose new content the caller has already computed.
+
+        For the simple loop's own editors (`append_file`, `replace_symbol`).
+        They used to call `write_text` themselves, so deny, dry-run, read-only,
+        write scope and `/undo` all applied to every tool except those two.
+
+        `broke` judges the file once it is on disk; a non-empty answer rolls the
+        transaction back and is returned as `would_break`.
+        """
+        refused = self.refuse_write(action, filepath)
+        if refused is not None:
+            return refused
+        normalized = _normalize_workspace_path(self._scoped_write_path(filepath))
+        if not normalized:
+            return ToolResult(False, "Missing filepath.", {"filepath": filepath})
+        try:
+            target = self.sandbox.validate(normalized)
+        except SecurityError as exc:
+            return ToolResult(False, str(exc), {"filepath": normalized})
+        size = len(content.encode("utf-8"))
+        if self._dry_run is not None:
+            return self._planned(action, normalized, f"{len(content.splitlines())} line(s)", size)
+        exists = target.is_file()
+        old_content = ""
+        if exists:
+            try:
+                old_content = target.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                return ToolResult(
+                    False, f"Could not read {normalized}: {exc}", {"filepath": normalized}
+                )
+        request = ApprovalRequest(
+            action_type="file_edit" if exists else "file_write",
+            description=f"{action.capitalize()} file: {normalized}",
+            risk_level="medium",
+            preview=preview[:4000],
+            working_dir=str(self.workspace_root),
+            reason=f"The agent requested {tool} on a workspace file.",
+            target_paths=[normalized],
+        )
+        if not self.approval_manager.ask(request):
+            return ToolResult(False, "File edit denied by user.", {"filepath": normalized})
+
+        reason = f"Agent {tool}: {normalized}"
+        transaction_id = self.transactions.begin(
+            reason=reason,
+            operations=[
+                {
+                    "op": "edit_file" if exists else "create_file",
+                    "path": normalized,
+                    "dest_path": "",
+                    "reason": tool,
+                }
+            ],
+            destructive=False,
+        )
+        if self.action_ledger:
+            self.action_ledger.log_mutation_started(transaction_id, reason)
+        self.transactions.backup_file(transaction_id, normalized)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8", newline="")
+        except OSError as exc:
+            self.undo_mutation(transaction_id)
+            return ToolResult(
+                False, f"Could not write {normalized}: {exc}", {"filepath": normalized}
+            )
+        self.transactions.record_after(transaction_id, normalized)
+        problem = broke(target) if broke is not None else ""
+        if problem:
+            restored, _message = self.undo_mutation(transaction_id)
+            return ToolResult(
+                False,
+                problem,
+                {"filepath": normalized, "would_break": problem, "rolled_back": restored},
+            )
+        diff_text = "".join(
+            difflib.unified_diff(
+                old_content.splitlines(keepends=True),
+                content.splitlines(keepends=True),
+                fromfile=f"a/{normalized}" if exists else "/dev/null",
+                tofile=f"b/{normalized}",
+            )
+        )
+        self.transactions.save_patch(transaction_id, diff_text)
+        manifest = self.transactions.finalize(transaction_id, "applied")
+        if self.action_ledger:
+            self.action_ledger.log_mutation_finished(
+                transaction_id,
+                "applied",
+                manifest.get("touched_files", []),
+                rollback_available=True,
+                operations=manifest.get("operations", []),
+                before_hashes=manifest.get("before_hashes", {}),
+                after_hashes=manifest.get("after_hashes", {}),
+                backups=manifest.get("backups", {}),
+                patch_path=f".shamsu/mutations/{transaction_id}/patch.diff" if diff_text else "",
+                verification=manifest.get("verification"),
+                abstract_index_state="stale",
+            )
+        _mark_code_memory_stale(self.workspace_root)
+        return ToolResult(
+            True,
+            f"Wrote {normalized}.",
+            {
+                "filepath": normalized,
+                "resolved_filepath": normalized,
+                "bytes_written": size,
+                "transaction_id": transaction_id,
+                "created": not exists,
+            },
+        )
+
+    def undo_mutation(self, transaction_id: str) -> tuple[bool, str]:
+        """Restore one transaction's files, and make every record of it say so."""
+        from shamsu.patch.rollback import rollback_transaction
+
+        ok, message = rollback_transaction(self.workspace_root, transaction_id)
+        if self.action_ledger:
+            manifest = self.transactions.load_manifest(transaction_id) or {}
+            self.action_ledger.log_rollback(transaction_id, ok, message)
+            self.action_ledger.log_mutation_finished(
+                transaction_id,
+                "rolled_back" if ok else "rollback_failed",
+                manifest.get("touched_files", []),
+                rollback_available=not ok,
+                error="" if ok else message,
+                before_hashes=manifest.get("before_hashes", {}),
+                after_hashes=manifest.get("after_hashes", {}),
+            )
+        return ok, message
+
     def append_file(self, filepath: str, content: str) -> ToolResult:
         if self._read_only:
             return self._read_only_refusal("append to", filepath or "the file")

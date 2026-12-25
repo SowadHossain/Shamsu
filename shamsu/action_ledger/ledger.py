@@ -316,6 +316,7 @@ class ActionLedger:
         decisions = self._read_jsonl(self.decisions_path)
         tool_records = self._read_jsonl(self.tool_calls_path)
         mutations = self._read_jsonl(self.mutations_dir / "mutations.jsonl")
+        undone = {m.get("transaction_id") for m in mutations if m.get("status") == "rolled_back"}
         finished_tools = [record for record in tool_records if record.get("phase") == "finished"]
         route = next(
             (
@@ -355,6 +356,7 @@ class ActionLedger:
                     str(path)
                     for mutation in mutations
                     if mutation.get("status") == "applied"
+                    and mutation.get("transaction_id") not in undone
                     for path in mutation.get("touched_files", [])
                 )
             ),
