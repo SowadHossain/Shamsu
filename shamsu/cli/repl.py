@@ -5400,6 +5400,7 @@ def _build_live_console(
         on_command=lambda text: _midturn_command(text, workspace, console),
         notify=notify,
         prompt_is_active=prompt_is_active,
+        on_interrupt=_interrupt_current_request,
     )
     # Hand the terminal over the moment an approval wants it, rather than at
     # the next poll. Two prompt_toolkit applications on one console is the
@@ -6011,7 +6012,9 @@ def _ask_approval_somewhere(
         # owns raises without awaiting the coroutine it was handed.
         with reading_input():
             return run_coroutine_blocking(
-                lambda: ask_here_or_anywhere(store, approval_id, console)
+                lambda: ask_here_or_anywhere(
+                    store, approval_id, console, on_interrupt=_interrupt_current_request
+                )
             )
     except Exception:  # noqa: BLE001 - never turn a question into a crash
         # The question is already on screen; asking it again would draw a

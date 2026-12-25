@@ -126,6 +126,7 @@ from shamsu.tools.agent_tools import (
     MAX_READ_CHARS,
     AgentToolRegistry,
 )
+from shamsu.tools.executor import STOP_EVENT
 from shamsu.types import CommandRisk, ToolResult
 
 # Bounded so a confused model cannot loop forever. Generous, because each round
@@ -2980,6 +2981,10 @@ class SimpleChatLoop:
         self._available_families: frozenset[str] = frozenset(
             CONDITIONAL_TOOL_FAMILIES
         )
+        # The turn in flight, so `cancel` can reach it from another thread.
+        self._turn_task: tuple[asyncio.AbstractEventLoop, asyncio.Task[Any]] | None = None
+        self._stop_event = threading.Event()
+        self._denied_this_turn = 0
         # Tools from configured MCP servers, chosen once per turn likewise.
         self._external_schemas: list[dict[str, Any]] = []
         self._calls_since_elide = 0
@@ -3223,6 +3228,12 @@ class SimpleChatLoop:
         """
         started = time.perf_counter()
         self._turn_failures = []
+        self._denied_this_turn = 0
+        self._stop_event = threading.Event()
+        stop_token = STOP_EVENT.set(self._stop_event)
+        task = asyncio.current_task()
+        if task is not None:
+            self._turn_task = (asyncio.get_running_loop(), task)
         # A fresh turn id and a fresh sequence per turn: renderers dedupe and
         # reorder on `seq`, and a counter that carried across turns would make
         # "everything after N" mean different things on different surfaces.
@@ -3231,6 +3242,17 @@ class SimpleChatLoop:
         self._publish("turn.start", user_input, prompt=user_input)
         try:
             result = await self._run_turn(user_input)
+        except asyncio.CancelledError:
+            # Ends a command still running on a worker thread.
+            self._stop_event.set()
+            elapsed = time.perf_counter() - started
+            self._publish(
+                "turn.end",
+                _turn_verdict(elapsed, (), stopped=True),
+                status="cancelled",
+                elapsed=elapsed,
+            )
+            raise
         except BaseException as exc:  # noqa: BLE001 - re-raised; the stream must not lie
             self._publish("error", f"{type(exc).__name__}: {exc}")
             self._publish(
@@ -3240,6 +3262,9 @@ class SimpleChatLoop:
                 elapsed=time.perf_counter() - started,
             )
             raise
+        finally:
+            self._turn_task = None
+            STOP_EVENT.reset(stop_token)
         elapsed = time.perf_counter() - started
         if result.error:
             self._publish("error", result.error)
@@ -3252,7 +3277,8 @@ class SimpleChatLoop:
         # is incomplete must not be reported as finished.
         if result.stopped:
             status = "stopped"
-        elif result.truncated:
+        elif result.truncated or self._denied_this_turn:
+            # A step the user refused did not happen, so this is not a success.
             status = "incomplete"
         else:
             status = "done"
@@ -3265,6 +3291,7 @@ class SimpleChatLoop:
                 stopped=result.stopped,
                 failures=failures,
                 truncated=result.truncated,
+                denied=self._denied_this_turn,
                 contract=self._contract_verdict(),
                 corrections=self._corrections_this_turn,
                 elisions=self._elisions_this_turn,
@@ -3292,6 +3319,20 @@ class SimpleChatLoop:
         if result.changed_files:
             await asyncio.to_thread(self._refresh_code_graph)
         return result
+
+    def cancel(self) -> bool:
+        """Stop the turn in flight, from any thread. False when none is running."""
+        running = self._turn_task
+        if running is None:
+            return False
+        self._stop_event.set()
+        loop, task = running
+        with contextlib.suppress(RuntimeError):  # it ended in between
+            loop.call_soon_threadsafe(task.cancel)
+        return True
+
+    def stopping(self) -> bool:
+        return self._stop_event.is_set()
 
     def _refresh_code_graph(self) -> None:
         """Re-sync the code graph after a turn that changed files.
@@ -8850,6 +8891,7 @@ class SimpleChatLoop:
                 approved = bool(original(request))
                 return approved
             finally:
+                self._denied_this_turn += not approved
                 self._publish(
                     "approval",
                     f"approval {'granted' if approved else 'denied'}: {action}",
@@ -8864,6 +8906,24 @@ class SimpleChatLoop:
             self.tools.approval_func = watched
         except Exception:
             pass
+        # Writes and commands each ask through a manager that kept its own
+        # reference. Only counted here: they are also asked about every write
+        # that is approved automatically, and announcing those would be noise.
+        writes = getattr(self.tools, "approval_manager", None)
+        commands = getattr(
+            getattr(self.tools, "command_runner", None), "approval_manager", None
+        )
+        for manager in {id(item): item for item in (writes, commands)}.values():
+            if callable(getattr(manager, "approval_func", None)):
+                manager.approval_func = self._counting_denials(manager.approval_func)
+
+    def _counting_denials(self, ask: Callable[[Any], bool]) -> Callable[[Any], bool]:
+        def counted(request: Any) -> bool:
+            approved = bool(ask(request))
+            self._denied_this_turn += not approved
+            return approved
+
+        return counted
 
     def _meter_fields(self) -> dict[str, Any]:
         """The live numbers, best-effort. Never the reason a tick is lost."""
@@ -8987,6 +9047,7 @@ def _turn_verdict(
     stopped: bool,
     failures: int = 0,
     truncated: bool = False,
+    denied: int = 0,
     contract: str = "",
     corrections: int = 0,
     elisions: int = 0,
@@ -9015,6 +9076,8 @@ def _turn_verdict(
         parts.append("no files changed")
     if failures:
         parts.append(f"{failures} tool call{'s' if failures != 1 else ''} failed")
+    if denied:
+        parts.append(f"{denied} step{'s' if denied != 1 else ''} not allowed")
     if truncated:
         parts.append("answer cut off")
     # Three things the harness knew and never said. A turn was reported as

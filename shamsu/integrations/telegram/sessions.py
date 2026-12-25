@@ -458,9 +458,13 @@ class LocalShamsuSessionGateway:
         run_id = str(getattr(ledger, "run_id", "") or "") or (
             f"turn-{session_id or 'session'}-{int(time.time() * 1000)}"
         )
-        register_run(run_id, session_logger=logger, action_ledger=ledger)
+        run = register_run(run_id, session_logger=logger, action_ledger=ledger)
+        run.on_cancel = loop.cancel
         try:
             result = asyncio.run(loop.run(text))
+        except asyncio.CancelledError:
+            complete_run(run_id, RunStatus.CANCELLED, "Stopped by the user.")
+            return "Stopped. Changes made before you stopped are kept."
         except BaseException:
             # Including KeyboardInterrupt and the cancellation a /stop raises: a
             # turn that stays registered blocks every later message on this

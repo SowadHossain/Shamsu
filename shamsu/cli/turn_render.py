@@ -279,6 +279,8 @@ class CliTurnRenderer:
             # off." - and red would be just as wrong, because the work up to
             # the cut is real and usually worth continuing from.
             badge = "[bold black on yellow] ▲ INCOMPLETE [/]"
+        elif status == "cancelled":
+            badge = "[bold black on yellow] ■ STOPPED BY YOU [/]"
         else:
             badge = "[bold white on red] ✗ FAILED [/]"
         self.console.print(f"\n{badge} [dim]{escape(event.text)}[/dim]\n")

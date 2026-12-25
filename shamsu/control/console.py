@@ -56,26 +56,33 @@ def run_coroutine_blocking(factory: Callable[[], Awaitable[Any]]) -> Any:
     on a human either way, and the alternative - reentering the loop - is what
     was broken.
     """
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(factory())
 
-    done: list[Any] = []
-    failed: list[BaseException] = []
+    async def run() -> Any:
+        return await factory()
 
-    def run() -> None:
-        try:
-            done.append(asyncio.run(factory()))
-        except BaseException as exc:  # noqa: BLE001 - re-raised on the caller
-            failed.append(exc)
+    return asyncio.run_coroutine_threadsafe(run(), _question_loop()).result()
 
-    thread = threading.Thread(target=run, name="shamsu-approval-ask", daemon=True)
-    thread.start()
-    thread.join()
-    if failed:
-        raise failed[0]
-    return done[0]
+
+_QUESTION_LOOP: asyncio.AbstractEventLoop | None = None
+_QUESTION_LOOP_LOCK = threading.Lock()
+
+
+def _question_loop() -> asyncio.AbstractEventLoop:
+    """One loop for every question, kept open.
+
+    `asyncio.run` per question closed the loop's thread pool while
+    prompt_toolkit on Windows still had a wait for the next key in it. The
+    answer then hung until another key was pressed, and printed "Executor
+    shutdown has been called".
+    """
+    global _QUESTION_LOOP
+    with _QUESTION_LOOP_LOCK:
+        if _QUESTION_LOOP is None:
+            _QUESTION_LOOP = asyncio.new_event_loop()
+            threading.Thread(
+                target=_QUESTION_LOOP.run_forever, name="shamsu-approval-ask", daemon=True
+            ).start()
+        return _QUESTION_LOOP
 
 
 #: Approvals THIS process raised. `ApprovalWatcher` announces what other
@@ -130,6 +137,7 @@ async def ask_here_or_anywhere(
     *,
     poll_seconds: float = POLL_SECONDS,
     read_line: Callable[[], Any] | None = None,
+    on_interrupt: Callable[[], None] = lambda: None,
 ) -> str:
     """Ask in this terminal, but settle for an answer from any surface.
 
@@ -139,7 +147,9 @@ async def ask_here_or_anywhere(
     """
     console.print("[dim]Allow? [y/N] - or answer from the web or Telegram[/dim]")
 
-    typed: asyncio.Task[str] = asyncio.ensure_future(_read_choice(read_line))
+    typed: asyncio.Task[str] = asyncio.ensure_future(
+        _read_choice(read_line, on_interrupt)
+    )
     watched: asyncio.Task[str] = asyncio.ensure_future(
         _watch_store(store, approval_id, poll_seconds)
     )
@@ -172,7 +182,20 @@ async def ask_here_or_anywhere(
                 task.cancel()
 
 
-async def _read_choice(read_line: Callable[[], Any] | None) -> str:
+async def _read_choice(
+    read_line: Callable[[], Any] | None, on_interrupt: Callable[[], None] = lambda: None
+) -> str:
+    try:
+        return await _read_answer(read_line)
+    except EOFError:
+        return DENY
+    except KeyboardInterrupt:
+        # Ctrl+C at the question means no, and stop the turn that asked.
+        on_interrupt()
+        return DENY
+
+
+async def _read_answer(read_line: Callable[[], Any] | None) -> str:
     if read_line is not None:
         raw = read_line()
         if asyncio.iscoroutine(raw):

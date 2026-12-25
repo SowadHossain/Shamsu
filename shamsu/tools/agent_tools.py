@@ -76,7 +76,7 @@ from shamsu.skills.ingest import (
     validate_local_reference_path,
 )
 from shamsu.skills.loader import discover_skills
-from shamsu.tools.executor import CommandRunner
+from shamsu.tools.executor import DENIED_EXIT_CODE, STOPPED_EXIT_CODE, CommandRunner
 from shamsu.tools.git import GitCommandResult, GitTool
 from shamsu.tools.logical import LogicalToolLayer, all_logical_tool_names, expand_tool_aliases
 from shamsu.tools.path_resolve import (
@@ -3706,7 +3706,12 @@ class AgentToolRegistry:
         if code != 0 and self.command_runner.last_error_packet is not None:
             data["diagnostics"] = self.command_runner.last_error_packet.to_model_context()
 
-        return ToolResult(code == 0, f"Command exited with {code}.", data)
+        message = f"Command exited with {code}."
+        if code == DENIED_EXIT_CODE and stderr.startswith("Command denied"):
+            message = "Not run: this command was not allowed."
+        elif code == STOPPED_EXIT_CODE and stderr.endswith("Stopped by the user."):
+            message = "Stopped by the user before it finished."
+        return ToolResult(code == 0, message, data)
 
     def _scoped_command_cwd(self, command: str, cwd: str) -> str:
         """Resolve cwd-less framework commands beside their unique scoped entry point."""

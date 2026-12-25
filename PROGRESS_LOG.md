@@ -4,6 +4,21 @@ One entry per completed task, newest at the top. Raw model/test output lives in
 `logs/test-runs/<date>-<task>.log`. Since 2026-12-25 that folder is kept locally
 and not published; older logs are in git history at `cead4b7`.
 
+### 2026-12-25 - Stop did not stop, and a refused step was called a success
+Files edited: `shamsu/agents/simple_chat.py`, `shamsu/tools/executor.py`,
+`shamsu/tools/agent_tools.py`, `shamsu/control/console.py`, `shamsu/control/runner.py`,
+`shamsu/cli/{live_console,repl,turn_render}.py`, `shamsu/runtime/run_control.py`,
+`shamsu/integrations/telegram/sessions.py`, `shamsu/webui/server.py`, web page files,
+`tests/test_stop_a_run.py` (new)
+What changed: Ctrl+C was swallowed by the live prompt, the web page had no Stop, and
+Telegram's `/cancel` said "Task cancelled." while the run went on. All three now stop
+the turn and kill the command it is running. Answering an approval needs one Enter,
+not two, and no longer prints a traceback. A turn with a refused step shows
+INCOMPLETE, not SUCCESS. A web run that stopped early is recorded as partial; before,
+saving that status raised an error.
+Tests: 9 new. Ctrl+C and deny were also checked with key presses sent to a real
+Windows console | Log: logs/test-runs/2026-12-25-issue-fixes.log
+
 ### 2026-12-25 - Configured MCP tools never reached the default mode
 Files edited: `shamsu/agents/simple_chat.py`, `shamsu/tools/agent_tools.py`,
 `tests/test_mcp_integration.py`

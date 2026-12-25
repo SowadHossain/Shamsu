@@ -603,7 +603,9 @@ class LiveConsole:
         notify: Callable[[str], None],
         prompt_is_active: Callable[[], bool],
         unicode_ui: bool | None = None,
+        on_interrupt: Callable[[], None] = lambda: None,
     ) -> None:
+        self._on_interrupt = on_interrupt
         self.telemetry = TurnTelemetry(
             unicode_ui=supports_unicode() if unicode_ui is None else unicode_ui
         )
@@ -789,9 +791,14 @@ class LiveConsole:
                 text = await self._prompt_once(session)
             except asyncio.CancelledError:
                 raise
-            except (EOFError, KeyboardInterrupt):
-                # Ctrl+C belongs to `_RequestRunner`, which cancels the turn.
-                # Swallowing it here would make the turn uncancellable.
+            except KeyboardInterrupt:
+                # While this prompt is up the terminal is in raw mode, so Ctrl+C
+                # arrives here as a key and never as a signal. Pass it on, or
+                # the turn cannot be stopped.
+                self._on_interrupt()
+                await asyncio.sleep(0.05)
+                continue
+            except EOFError:
                 await asyncio.sleep(0.05)
                 continue
             except Exception:  # noqa: BLE001 - a dead terminal costs the turn nothing

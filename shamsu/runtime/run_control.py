@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import contextvars
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -45,6 +46,8 @@ class ControlledRun:
     action_ledger: ActionLedger | None = None
     events: list[dict[str, Any]] = field(default_factory=list)
     active: bool = True
+    #: Stops the turn itself. The events above are only read by the old loop.
+    on_cancel: Callable[[], object] | None = None
 
     def __post_init__(self) -> None:
         self.pause_event.set()
@@ -161,6 +164,8 @@ def cancel_run(run_id: str) -> bool:
         return False
     run.mark(RunStatus.CANCELLING, "Cancellation requested.")
     run.cancel_event.set()
+    if run.on_cancel is not None:
+        run.on_cancel()
     if run.current_model_task and not run.current_model_task.done():
         run.record_event("model_call_cancel_requested")
         run.current_model_task.cancel()

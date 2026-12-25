@@ -485,6 +485,9 @@ def _build_handler(portal: WebPortal):
                         status=202,
                     )
                     return
+                if leaf == "stop":
+                    self._json({"stopped": portal.runner.cancel(workspace, session_id)})
+                    return
                 if leaf == "cancel":
                     queue_id = int(body.get("queue_id") or 0)
                     cancelled = portal.runner.store.cancel_queued(queue_id)

@@ -605,6 +605,21 @@ function setRunning(running) {
   pill.hidden = !state.session;
   pill.textContent = running ? "Working" : "Idle";
   pill.classList.toggle("running", running);
+  el("stop").hidden = !running;
+  if (!running) el("stop").disabled = false;
+}
+
+async function stopRun() {
+  const base = state.base;
+  if (!base) return;
+  el("stop").disabled = true;
+  try {
+    const { stopped } = await post(`${base}/stop`, {});
+    if (!stopped) {
+      notice("This run was started somewhere else. Stop it there.", true);
+      el("stop").disabled = false;
+    }
+  } catch (error) { notice(error.message, true); el("stop").disabled = false; }
 }
 
 function openTurnCard() {
@@ -1537,6 +1552,7 @@ async function boot() {
   el("filter").addEventListener("input", applyFilter);
   el("jump").addEventListener("click", () => scrollToBottom(false));
   el("composer").addEventListener("submit", send);
+  el("stop").addEventListener("click", stopRun);
   el("rail-toggle").addEventListener("click", toggleRail);
   el("rail-scrim").addEventListener("click", closeMobileRail);
   el("prompt").addEventListener("input", () => {
