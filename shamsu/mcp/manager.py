@@ -10,17 +10,11 @@ from concurrent.futures import Future
 from contextlib import AsyncExitStack
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Coroutine, TypeVar
+from typing import TYPE_CHECKING, Any, Coroutine, TypeVar
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
-import mcp.types as mcp_types
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.sse import sse_client
-from mcp.client.stdio import stdio_client
-from mcp.client.streamable_http import streamable_http_client
 
-from shamsu.mcp.auth import OAuthCallbackServer, build_oauth_provider
 from shamsu.mcp.config import (
     MCPConfig,
     MCPServerConfig,
@@ -34,6 +28,14 @@ from shamsu.mcp.config import (
 )
 from shamsu.mcp.types import MCPServerStatus, MCPTool
 from shamsu.session.manager import SessionLogger
+
+# The `mcp` package takes seconds to import and most projects configure no
+# server, so it is imported where a connection is made.
+if TYPE_CHECKING:
+    import mcp.types as mcp_types
+    from mcp import ClientSession
+
+    from shamsu.mcp.auth import OAuthCallbackServer
 
 
 T = TypeVar("T")
@@ -80,6 +82,8 @@ class _Connection:
         self.tools: list[MCPTool] = []
 
     async def connect(self) -> list[MCPTool]:
+        from mcp import ClientSession
+
         stack = AsyncExitStack()
         try:
             read, write = await self._open_transport(stack)
@@ -101,6 +105,9 @@ class _Connection:
 
     async def _open_transport(self, stack: AsyncExitStack) -> tuple[Any, Any]:
         if self.config.transport == "stdio":
+            from mcp import StdioServerParameters
+            from mcp.client.stdio import stdio_client
+
             params = StdioServerParameters(
                 command=resolved_server_command(self.config),
                 args=resolved_server_arguments(self.config),
@@ -118,6 +125,8 @@ class _Connection:
         headers = resolved_headers(self.config)
         url = resolved_server_url(self.config)
         if self.config.transport == "sse":
+            from mcp.client.sse import sse_client
+
             return await stack.enter_async_context(
                 sse_client(
                     url,
@@ -127,9 +136,13 @@ class _Connection:
                 )
             )
 
+        from mcp.client.streamable_http import streamable_http_client
+
         callback: OAuthCallbackServer | None = None
         auth: httpx.Auth | None = None
         if self.config.auth == "oauth":
+            from shamsu.mcp.auth import OAuthCallbackServer, build_oauth_provider
+
             callback = OAuthCallbackServer(self.config.oauth_callback_port)
             stack.callback(callback.close)
             auth = build_oauth_provider(
@@ -152,6 +165,8 @@ class _Connection:
         return read, write
 
     async def _list_roots(self, _context: Any) -> mcp_types.ListRootsResult:
+        import mcp.types as mcp_types
+
         return mcp_types.ListRootsResult(
             roots=[
                 mcp_types.Root(

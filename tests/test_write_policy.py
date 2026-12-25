@@ -197,3 +197,31 @@ def test_an_edit_the_harness_reverts_is_recorded_as_rolled_back(
     assert {store.load_manifest(i)["status"] for i in ids} == {"rolled_back"}
     assert {store.journal.get(i)["status"] for i in ids} == {"rolled_back"}
     assert latest_undoable_transaction(root) is None, "there is nothing left to undo"
+
+
+def test_a_model_that_cannot_be_reached_is_a_failed_run(tmp_path, monkeypatch, capsys):
+    """It printed the connection error and exited 0, so a script read it as done."""
+    import socket
+    from types import SimpleNamespace
+
+    import ollama
+
+    from shamsu.cli.noninteractive import run_cli
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        closed_port = probe.getsockname()[1]
+    monkeypatch.setattr(
+        "shamsu.agents.chat_loop._default_ollama_client",
+        lambda *a, **k: ollama.AsyncClient(host=f"http://127.0.0.1:{closed_port}"),
+    )
+
+    code = run_cli(
+        SimpleNamespace(
+            workspace=str(_workspace(tmp_path)), prompt=NORMAL, approval="allow",
+            timeout=60, session=None, dry_run=False, output="json",
+        )
+    )
+
+    assert code == 1
+    assert '"status": "failed"' in capsys.readouterr().out

@@ -20,7 +20,6 @@ from collections.abc import Sequence
 from typing import Any
 
 import httpx
-import ollama
 
 from shamsu.action_ledger.ledger import ActionLedger
 from shamsu.artifacts.code import (
@@ -4002,7 +4001,7 @@ def _timeout_message(category: str, seconds: int) -> str:
     )
 
 
-def _default_ollama_client(base_url: str, timeout_config: TimeoutConfig) -> ollama.AsyncClient:
+def _default_ollama_client(base_url: str, timeout_config: TimeoutConfig) -> Any:
     timeout = httpx.Timeout(
         timeout=None,
         connect=timeout_config.connect_timeout,
@@ -4010,6 +4009,8 @@ def _default_ollama_client(base_url: str, timeout_config: TimeoutConfig) -> olla
         write=None,
         pool=None,
     )
+    import ollama
+
     return ollama.AsyncClient(host=base_url, timeout=timeout)
 
 

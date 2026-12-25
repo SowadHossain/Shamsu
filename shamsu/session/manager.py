@@ -5,12 +5,14 @@ import hashlib
 import json
 import os
 import re
+import time
 import uuid
 import zipfile
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from filelock import FileLock
 
@@ -18,6 +20,8 @@ from shamsu.safety.commands import redact
 from shamsu.action_ledger.context import get_current_run
 from shamsu.safety.sandbox import Sandbox
 from shamsu.types import ContextPack
+
+T = TypeVar("T")
 
 #: `origin` values for `append_message`. A `role: user` record written by the
 #: LOOP - a nudge, a repeat-tool warning - is not something a person said, and
@@ -79,6 +83,25 @@ class SessionMetadata:
         known = {field.name for field in fields(cls)}
         filtered = {key: value for key, value in data.items() if key in known}
         return cls(**filtered)
+
+
+#: Two seconds in all. Whatever holds the index open does so for milliseconds.
+SHARING_ATTEMPTS = 40
+
+
+def _while_shared(action: Callable[[], T]) -> T:
+    """Run *action*, waiting out a Windows sharing violation.
+
+    Windows refuses to replace a file another process has open, and to open one
+    that is being replaced. A session list, an indexer or a virus scanner is
+    enough, and it used to fail the turn with "Access is denied".
+    """
+    for _attempt in range(SHARING_ATTEMPTS - 1):
+        try:
+            return action()
+        except PermissionError:
+            time.sleep(0.05)
+    return action()
 
 
 class SessionManager:
@@ -423,7 +446,7 @@ class SessionManager:
     def _read_index(self) -> dict[str, list[dict]]:
         if not self.index_path.exists():
             return {"sessions": []}
-        return json.loads(self.index_path.read_text(encoding="utf-8"))
+        return json.loads(_while_shared(lambda: self.index_path.read_text(encoding="utf-8")))
 
     def _write_index(self, index: dict[str, list[dict]]) -> None:
         self.index_path.parent.mkdir(parents=True, exist_ok=True)
@@ -434,7 +457,7 @@ class SessionManager:
         )
         try:
             temporary.write_text(json.dumps(index, indent=2), encoding="utf-8")
-            os.replace(temporary, self.index_path)
+            _while_shared(lambda: os.replace(temporary, self.index_path))
         finally:
             temporary.unlink(missing_ok=True)
 

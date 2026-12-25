@@ -3315,6 +3315,12 @@ class SimpleChatLoop:
         except Exception:  # noqa: BLE001 - a note must never fail a turn
             pass
         self._record_contract_state()
+        if self.action_ledger is not None and (result.error or result.stopped):
+            # Read by the run's outcome, and so by the exit code. Without it a
+            # model that could not be reached was a successful run.
+            self.action_ledger.log_event(
+                "agent_stopped", reason=(result.error or result.final)[:400]
+            )
         self._note_a_plan_that_was_never_written()
         if result.changed_files:
             await asyncio.to_thread(self._refresh_code_graph)

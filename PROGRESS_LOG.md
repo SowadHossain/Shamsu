@@ -4,6 +4,15 @@ One entry per completed task, newest at the top. Raw model/test output lives in
 `logs/test-runs/<date>-<task>.log`. Since 2026-12-25 that folder is kept locally
 and not published; older logs are in git history at `cead4b7`.
 
+### 2026-12-25 - Exit code, session list, web panel and start-up time
+Files edited: `shamsu/agents/{simple_chat,chat_loop}.py`, `shamsu/session/manager.py`,
+`shamsu/mcp/manager.py`, `shamsu/webui/static/app.css`, 5 test files
+What changed: a headless run exits 1, not 0, when Ollama cannot be reached or the turn
+is stopped. Saving a session no longer fails on Windows when another program has the
+session list open. Run details no longer cover Send at 960-1439px. The `mcp` and
+`ollama` packages load only when used: importing the app went from about 2.9s to 1.7s.
+Tests: 5 new, two in a real browser | Log: logs/test-runs/2026-12-25-issue-fixes.log
+
 ### 2026-12-25 - Stop did not stop, and a refused step was called a success
 Files edited: `shamsu/agents/simple_chat.py`, `shamsu/tools/executor.py`,
 `shamsu/tools/agent_tools.py`, `shamsu/control/console.py`, `shamsu/control/runner.py`,

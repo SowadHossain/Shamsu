@@ -15,6 +15,11 @@ import pytest
 from playwright.sync_api import sync_playwright
 
 
+# The first task imports the agent and opens its databases. That is seconds on an
+# idle machine and much longer on a busy one, and it is not what is tested here.
+SLOW_START_SECONDS = 90
+
+
 @pytest.fixture
 def standalone(tmp_path):
     entered = threading.Event()
@@ -47,7 +52,7 @@ def standalone(tmp_path):
             calls.append(body)
             if len(calls) == 1:
                 entered.set()
-                assert release.wait(15)
+                assert release.wait(SLOW_START_SECONDS)
                 message = {"role": "assistant", "content": "", "tool_calls": [{"function": {
                     "name": "write_file", "arguments": {"filepath": "verified.txt", "content": "The standalone worker finished.\n"},
                 }}]}
@@ -74,7 +79,7 @@ def standalone(tmp_path):
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
     )
     url = f"http://127.0.0.1:{port}"
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + SLOW_START_SECONDS
     while time.monotonic() < deadline:
         try:
             urllib.request.urlopen(url + "/healthz", timeout=.5).close()
@@ -100,6 +105,17 @@ def standalone(tmp_path):
         model_server.server_close()
 
 
+def _send_first_task(page, url):
+    page.goto(url)
+    page.get_by_role("button", name="Add a project", exact=True).click()
+    page.get_by_label("Folder path", exact=True).fill("browser-project")
+    page.get_by_label("Create this folder if it does not exist").check()
+    page.get_by_role("button", name="Add project", exact=True).click()
+    page.get_by_role("button", name="New conversation", exact=True).first.click()
+    page.get_by_label("Task", exact=True).fill("Create verified.txt containing a note that the standalone worker finished.")
+    page.get_by_role("button", name="Send", exact=True).click()
+
+
 def test_browser_task_finishes_after_tab_closes_and_restores_history(standalone):
     url, projects, entered, release, artifacts = standalone
     with sync_playwright() as playwright:
@@ -107,28 +123,21 @@ def test_browser_task_finishes_after_tab_closes_and_restores_history(standalone)
         page = browser.new_page(viewport={"width": 1280, "height": 800})
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
-        page.goto(url)
-        page.get_by_role("button", name="Add a project", exact=True).click()
-        page.get_by_label("Folder path", exact=True).fill("browser-project")
-        page.get_by_label("Create this folder if it does not exist").check()
-        page.get_by_role("button", name="Add project", exact=True).click()
-        page.get_by_role("button", name="New conversation", exact=True).first.click()
-        page.get_by_label("Task", exact=True).fill("Create verified.txt containing a note that the standalone worker finished.")
-        page.get_by_role("button", name="Send", exact=True).click()
-        assert entered.wait(10), page.locator("body").inner_text()
+        _send_first_task(page, url)
+        assert entered.wait(SLOW_START_SECONDS), page.locator("body").inner_text()
         location = page.evaluate("location.href")
         assert "session=" in location
         page.close()
         release.set()
         target = projects / "browser-project" / "verified.txt"
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + SLOW_START_SECONDS
         while not target.exists() and time.monotonic() < deadline:
             time.sleep(.1)
         assert target.read_text() == "The standalone worker finished.\n"
         page = browser.new_page(viewport={"width": 1280, "height": 800})
         page.goto(location)
         try:
-            page.get_by_text("The task is complete.", exact=False).wait_for(timeout=15000)
+            page.get_by_text("The task is complete.", exact=False).wait_for(timeout=SLOW_START_SECONDS * 1000)
         except Exception:
             pytest.fail(f"{page.url}\n{page.locator('body').inner_text()}")
         assert page.locator(".msg.user").count() == 1
@@ -163,4 +172,51 @@ def test_ui_ignores_stale_session_responses_and_composing_enter(standalone):
         assert "Answer B" in result["body"] and "Answer A" not in result["body"]
         assert result["submits"] == 0
         assert "Review this exact diff" in result["preview"]
+        browser.close()
+
+
+def test_the_stop_button_ends_the_run(standalone):
+    url, projects, entered, _release, _ = standalone
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        _send_first_task(page, url)
+        assert entered.wait(SLOW_START_SECONDS), page.locator("body").inner_text()
+
+        page.get_by_role("button", name="Stop this run", exact=True).click(timeout=20000)
+
+        page.get_by_text("stopped after", exact=False).first.wait_for(timeout=20000)
+        page.get_by_role("button", name="Stop this run", exact=True).wait_for(
+            state="hidden", timeout=20000
+        )
+        assert not (projects / "browser-project" / "verified.txt").exists()
+        browser.close()
+
+
+def test_run_details_never_cover_the_send_button(standalone):
+    """It opens by itself for an approval, and at 1280px it sat on top of Send."""
+    url, _, _, release, _ = standalone
+    release.set()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.goto(url)
+        page.wait_for_function("typeof setInspector === 'function'")
+        page.wait_for_function(
+            "el('runtime-message').textContent === 'Ready to work independently'",
+            timeout=SLOW_START_SECONDS * 1000,
+        )
+        page.evaluate("setInspector(true)")
+        for width in (960, 1280, 1439, 1440, 1700):
+            for rail_hidden in (False, True):
+                page.set_viewport_size({"width": width, "height": 800})
+                seen = page.evaluate("""(hidden) => {
+                  el('app').classList.toggle('rail-hidden', hidden);
+                  const box = el('send').getBoundingClientRect();
+                  const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+                  return {send: el('send').contains(top), main: el('main').getBoundingClientRect().width,
+                          details: el('run-inspector').getBoundingClientRect().width};
+                }""", rail_hidden)
+                assert seen["send"], (width, rail_hidden, seen)
+                assert seen["main"] > 400 and seen["details"] > 200, (width, rail_hidden, seen)
         browser.close()

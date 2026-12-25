@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -52,6 +53,22 @@ def test_parallel_session_creation_keeps_index_valid_and_complete(tmp_path: Path
 
     assert len(session_ids) == len(set(session_ids)) == 24
     assert indexed_ids == set(session_ids)
+
+
+def test_a_reader_holding_the_index_open_does_not_lose_a_session(tmp_path: Path):
+    """Windows refuses to replace an open file, and that used to end the turn."""
+    first = SessionManager(tmp_path).create_session("First").session_id
+    index = tmp_path / ".shamsu" / "sessions" / "index.json"
+    reader = index.open(encoding="utf-8")
+    closer = threading.Timer(0.3, reader.close)
+    closer.start()
+    try:
+        second = SessionManager(tmp_path).create_session("Second").session_id
+    finally:
+        closer.join()
+
+    saved = json.loads(index.read_text(encoding="utf-8"))["sessions"]
+    assert {item["session_id"] for item in saved} == {first, second}
 
 
 def test_session_list_resume_rename_close_and_export(tmp_path: Path):
