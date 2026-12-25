@@ -2414,6 +2414,37 @@ def command_needs_approval(command: str) -> bool:
     return classify_command(text) == CommandRisk.BLOCKED or not every_command_is(text, only_looks)
 
 
+_ONLY_LOOKS_RE = re.compile(
+    r"^(?:cd|chdir|pushd|popd|echo|printf|true|exit|sleep|set|export|mkdir|cls|clear"
+    r"|git)\b|\s(?:--version|-V|--help|-h|/\?)$",
+    re.IGNORECASE,
+)
+
+
+def _exercises_something(tool: str, arguments: dict[str, Any]) -> bool:
+    """Whether a successful run says anything about the code.
+
+    `echo hello` exits 0 too, and used to be enough to mark "Payments complete
+    correctly" as verified. This cannot tell whether a run is the RIGHT check -
+    only that a command which merely prints, lists or looks is not one.
+    """
+    if tool == "run_tests":
+        return True
+    from shamsu.safety.commands import split_shell_command
+
+    command = str(arguments.get("command") or "")
+    pieces = split_shell_command(command) or [command.strip()]
+    return any(
+        not (_ONLY_LOOKS_RE.search(piece) or _READ_ONLY_COMMANDS.match(piece))
+        for piece in pieces
+        if piece
+    )
+
+
+def _is_prose_file(arguments: dict[str, Any]) -> bool:
+    return Path(str(arguments.get("filepath") or "")).suffix.lower() in {".md", ".txt", ".rst"}
+
+
 def make_approval_func(console_approval: Any, *, main_loop: Any = None) -> Any:
     """Approval policy for simple mode.
 
@@ -5459,7 +5490,10 @@ class SimpleChatLoop:
                 self._read_signatures[read_signature] = seen
                 if seen >= REPEATED_READS_BEFORE_WARNING:
                     outcome.repeated_read = read_signature
-            if result.ok and name in RUNNING_TOOLS:
+            if result.ok and name in WRITING_TOOLS and not _is_prose_file(arguments):
+                # The code changed, so what ran before it proves nothing now.
+                self._observed_runs.clear()
+            if result.ok and name in RUNNING_TOOLS and _exercises_something(name, arguments):
                 # What this session can VOUCH for. `contract_assert_pass` reads
                 # it, so an assertion cannot be signed off on a paragraph the
                 # model wrote about its own code.
@@ -6940,9 +6974,10 @@ class SimpleChatLoop:
             else:
                 return ToolResult(
                     False,
-                    f"{item.id} cannot be marked passed: nothing has been run and "
-                    "nothing has been written in this session, so there is nothing "
-                    "to back it. Reading the code is not checking it - a model "
+                    f"{item.id} cannot be marked passed: nothing that exercises the code "
+                    "has been run, and nothing has been written in this session, so "
+                    "there is nothing to back it. A command that only prints or lists "
+                    "something does not count. Reading the code is not checking it - a model "
                     "describing what it believes its own code does is the claim "
                     "this contract exists to stop." + chr(10) * 2
                     + "Run something that exercises it (run_tests, or run_command "
@@ -8378,6 +8413,7 @@ class SimpleChatLoop:
         checked: list[str] = []
         skipped: list[str] = []
         unfinished: list[str] = []
+        balanced: list[str] = []
         for relative in dict.fromkeys(written):
             path = (self.workspace / relative).resolve()
             if not path.is_file():
@@ -8419,6 +8455,10 @@ class SimpleChatLoop:
             elif verdict.status == VERIFY_SKIPPED:
                 skipped.append(f"{relative} ({verdict.detail})")
                 self._unfinished.pop(relative, None)
+            elif verdict.checker == "brackets":
+                # Matching brackets is not a parse: `const x: = 1;` has them.
+                balanced.append(relative)
+                self._unfinished.pop(relative, None)
             else:
                 checked.append(relative)
                 self._unfinished.pop(relative, None)
@@ -8427,24 +8467,31 @@ class SimpleChatLoop:
             return json.dumps(
                 {"ok": False, "message": "Problems in the files just written.",
                  "data": {"problems": problems, "checked": checked,
-                          "skipped": skipped, "unfinished": unfinished}},
+                          "skipped": skipped, "unfinished": unfinished,
+                          "balanced": balanced}},
                 ensure_ascii=True,
             )
-        if not checked and not skipped and not unfinished:
+        if not checked and not skipped and not unfinished and not balanced:
             return ""
         parts: list[str] = []
         if checked:
             parts.append(f"Checked {', '.join(checked)}: no syntax errors.")
+        if balanced:
+            parts.append(
+                f"Brackets match in {', '.join(balanced)}, but nothing here can parse "
+                "that file type, so other syntax errors would not be seen. Run the "
+                "project's own build or type check."
+            )
         if unfinished:
             parts.append("Still being built: " + "; ".join(unfinished) + ".")
         if skipped:
             parts.append(f"NOT checked: {', '.join(skipped)}.")
-        if not checked and not unfinished:
+        if not checked and not unfinished and not balanced:
             parts.insert(0, "Nothing was syntax-checked.")
         return json.dumps(
             {"ok": True, "message": " ".join(parts),
              "data": {"checked": checked, "skipped": skipped,
-                      "unfinished": unfinished}},
+                      "unfinished": unfinished, "balanced": balanced}},
             ensure_ascii=True,
         )
 

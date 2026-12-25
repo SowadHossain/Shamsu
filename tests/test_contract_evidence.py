@@ -26,6 +26,8 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+import pytest
+
 from shamsu.agents import simple_contract as contracts
 
 
@@ -522,3 +524,76 @@ def test_a_file_that_merely_defines_an_error_type_is_not(tmp_path: Path):
         "errors.py exports a ValidationError class",
     ):
         assert not contracts.claims_runtime_behaviour(text), text
+
+
+# -- which runs count (audit F16, 2026-12-25) ---------------------------------
+
+
+def _outcome(tmp_path: Path, *calls):
+    """The state of a01 after *calls*, then an attempt to mark it passed."""
+    from tests.test_simple_chat import _text, _tool
+
+    contract = contracts.new_contract("Shop", "a shop", ["payments complete correctly"])
+    loop = _loop_with_contract(
+        tmp_path,
+        [
+            *(_tool(name, **arguments) for name, arguments in calls),
+            _tool("contract_assert_pass", assertion_id="a01", evidence="it worked"),
+            _text("done"),
+        ],
+        contract=contract,
+    )
+    asyncio.run(loop.run("build it"))
+    return contracts.load_contract(tmp_path).find("a01")
+
+
+@pytest.mark.parametrize(
+    "command", ["echo hello", "python --version", "git --version", "echo a && echo b"]
+)
+def test_a_command_that_checks_nothing_is_not_evidence(tmp_path: Path, command: str):
+    assert _outcome(tmp_path, ("run_command", {"command": command})).state == contracts.PENDING
+
+
+def test_a_real_check_among_chained_commands_is_evidence(tmp_path: Path):
+    (tmp_path / "check.py").write_text("print('ok')\n", encoding="utf-8")
+
+    item = _outcome(tmp_path, ("run_command", {"command": "echo start && python check.py"}))
+
+    assert item.state == contracts.PASSED
+    assert item.verified_by == contracts.BY_RUN
+
+
+def test_a_check_from_before_the_last_edit_is_stale(tmp_path: Path):
+    (tmp_path / "check.py").write_text("print('ok')\n", encoding="utf-8")
+
+    item = _outcome(
+        tmp_path,
+        ("run_command", {"command": "python check.py"}),
+        ("write_file", {"filepath": "pay.py", "content": "def pay():\n    return None\n"}),
+    )
+
+    assert item.state == contracts.PENDING
+
+
+def test_editing_the_notes_does_not_make_a_check_stale(tmp_path: Path):
+    (tmp_path / "check.py").write_text("print('ok')\n", encoding="utf-8")
+
+    item = _outcome(
+        tmp_path,
+        ("run_command", {"command": "python check.py"}),
+        ("write_file", {"filepath": "NOTES.md", "content": "# Notes\n"}),
+    )
+
+    assert item.state == contracts.PASSED
+
+
+def test_writing_and_running_in_one_call_is_evidence(tmp_path: Path):
+    item = _outcome(
+        tmp_path,
+        (
+            "create_and_run",
+            {"filepath": "pay.py", "content": "print('paid')\n", "command": "python pay.py"},
+        ),
+    )
+
+    assert item.verified_by == contracts.BY_RUN

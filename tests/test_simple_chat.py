@@ -5001,6 +5001,27 @@ def test_a_mix_says_which_files_were_checked_and_which_were_not(tmp_path, monkey
     assert "NOT checked: plan.md" in report["message"]
 
 
+def test_matching_brackets_are_not_reported_as_a_syntax_check(tmp_path):
+    """Audit F17: broken TypeScript came back "no syntax errors" because its
+    brackets balance, and that went into the ledger as a passed check."""
+    from shamsu.action_ledger.ledger import start_run
+
+    (tmp_path / "bad.ts").write_text("const x: = 1;\n", encoding="utf-8")
+    (tmp_path / "good.py").write_text("x = 1\n", encoding="utf-8")
+    loop = _loop(tmp_path, [])
+    ledger = loop.action_ledger = start_run(tmp_path, "check")
+
+    report = _verify_json(loop, ["bad.ts", "good.py"])
+    loop._record_verification(json.dumps(report))
+
+    assert report["data"]["checked"] == ["good.py"]
+    assert report["data"]["balanced"] == ["bad.ts"]
+    assert "Brackets match in bad.ts" in report["message"]
+    events = ledger.events_path.read_text(encoding="utf-8")
+    assert "syntax:good.py" in events
+    assert "syntax:bad.ts" not in events
+
+
 def test_node_check_is_used_when_node_is_installed(tmp_path, monkeypatch):
     """A real parser beats a bracket count - and its absence must not become a
     missing check, which is the defect this whole module exists for."""

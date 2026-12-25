@@ -4,6 +4,16 @@ One entry per completed task, newest at the top. Raw model/test output lives in
 `logs/test-runs/<date>-<task>.log`. Since 2026-12-25 that folder is kept locally
 and not published; older logs are in git history at `cead4b7`.
 
+### 2026-12-25 - Work was called verified when nothing had checked it
+Files edited: `shamsu/agents/simple_chat.py`, `tests/test_contract_evidence.py`,
+`tests/test_simple_chat.py`
+What changed: `echo hello` was enough to mark "payments complete correctly" as
+verified. A command that only prints or lists no longer counts, and a check run
+before the last code edit is stale. TypeScript and other files where only brackets
+are compared are no longer reported as "no syntax errors" (audit F16, F17).
+Still open: SHAMSU cannot tell whether a run is the right check for a claim.
+Tests: 9 new | Log: logs/test-runs/2026-12-25-issue-fixes.log
+
 ### 2026-12-25 - Search could read files outside the project
 Files edited: `shamsu/tools/agent_tools.py`, `shamsu/agents/simple_chat.py`,
 `tests/test_search_stays_inside.py` (new)
