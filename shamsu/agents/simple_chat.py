@@ -2399,14 +2399,18 @@ def command_needs_approval(command: str) -> bool:
     text = (command or "").strip()
     if not text:
         return True
-    if _READ_ONLY_GIT.match(text) or _READ_ONLY_COMMANDS.match(text):
-        return False
-    try:
-        from shamsu.safety.commands import classify_command
+    from shamsu.safety.commands import classify_command, every_command_is
 
-        return classify_command(text) != CommandRisk.SAFE
-    except Exception:
-        return True
+    def only_looks(piece: str) -> bool:
+        return bool(
+            _READ_ONLY_GIT.match(piece)
+            or _READ_ONLY_COMMANDS.match(piece)
+            or classify_command(piece) == CommandRisk.SAFE
+        )
+
+    # Each command in the line, not just the first: `git status & del x` used to
+    # run unasked because it starts with something harmless.
+    return classify_command(text) == CommandRisk.BLOCKED or not every_command_is(text, only_looks)
 
 
 def make_approval_func(console_approval: Any, *, main_loop: Any = None) -> Any:

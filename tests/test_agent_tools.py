@@ -168,8 +168,11 @@ def test_read_only_run_command_blocks_shell_redirection(tmp_path: Path):
 def test_read_only_run_command_allows_nonwriting_execution(tmp_path: Path):
     registry = _registry(tmp_path)
     registry.set_read_only(True)
+    # A file, not `python -c`: inline code could write anything, so a read-only
+    # request refuses it (tests/test_command_approval.py).
+    (tmp_path / "show.py").write_text("print(1)\n", encoding="utf-8")
 
-    result = registry.run_command(PASS_CMD)
+    result = registry.run_command(f'"{sys.executable}" show.py')
 
     assert result.ok is True
 

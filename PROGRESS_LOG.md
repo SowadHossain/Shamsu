@@ -4,6 +4,18 @@ One entry per completed task, newest at the top. Raw model/test output lives in
 `logs/test-runs/<date>-<task>.log`. Since 2026-12-25 that folder is kept locally
 and not published; older logs are in git history at `cead4b7`.
 
+### 2026-12-25 - A chained command could skip approval
+Files edited: `shamsu/safety/commands.py`, `shamsu/agents/simple_chat.py`,
+`tests/test_command_approval.py` (new), `tests/test_agent_tools.py`
+What changed: only the start of a command was checked, so `git status & <anything>`
+ran without asking. Every piece of a chained command must now be known safe;
+redirects, substitutions and anything unclear ask first. A read-only request also
+refuses code passed on the command line (`python -c`, `node -e`), because what it
+writes cannot be seen.
+Tests: 6 new test functions, plus the related command and tool tests: 178 passed.
+One old test expected `python -c` to be allowed on a read-only request; it now runs
+a file instead | Log: logs/test-runs/2026-12-25-issue-fixes.log
+
 ### 2026-12-25 - Two edit tools ignored deny, dry-run, read-only and undo
 Files edited: `shamsu/tools/agent_tools.py`, `shamsu/agents/simple_chat.py`,
 `shamsu/action_ledger/ledger.py`, `tests/test_write_policy.py` (new),
