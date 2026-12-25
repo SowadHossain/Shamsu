@@ -105,7 +105,7 @@ def test_a_command_that_needs_the_model_does_not_end_the_terminal_without_it(tmp
 
     result = subprocess.run(
         [sys.executable, "-m", "shamsu.cli.repl", "--workspace", str(project)],
-        input="/django fix-tests\n/skills list\n/exit\n",
+        input="/django fix-tests\n/autonomy\n/exit\n",
         cwd=Path(__file__).resolve().parents[1],
         env={
             **os.environ,
@@ -122,7 +122,7 @@ def test_a_command_that_needs_the_model_does_not_end_the_terminal_without_it(tmp
     assert result.returncode == 0, result.stderr[-2000:]
     after = result.stdout.partition("Request failed")[2]
     assert "Start Ollama" in after
-    assert "frontend" in after.lower(), "the next command has to run"
+    assert "Long-running mode:" in after, "the next command has to run"
 
 
 def test_an_unguarded_command_failure_is_reported_and_goes_no_further():
