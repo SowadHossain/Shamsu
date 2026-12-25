@@ -91,6 +91,7 @@ from shamsu.agents.simple_outline import (
 )
 from shamsu.agents.simple_prompt import simple_system_prompt
 from shamsu.safety.approval_context import get_approval_override
+from shamsu.safety.sandbox import SecurityError
 from shamsu.agents.simple_tests import detect_test_command
 from shamsu.agents.simple_verify import PROBLEM as VERIFY_PROBLEM
 from shamsu.agents.simple_verify import SKIPPED as VERIFY_SKIPPED
@@ -7515,12 +7516,27 @@ class SimpleChatLoop:
         pattern = str(arguments.get("pattern") or arguments.get("query") or "").strip()
         if not pattern:
             return ToolResult(False, "Pass a glob pattern, e.g. **/*.py.", {})
+        if ".." in Path(pattern).parts:
+            return ToolResult(
+                False,
+                f"{pattern!r} leaves the workspace. Search inside it, e.g. **/*.py.",
+                {"pattern": pattern},
+            )
+
+        def inside(path: Path) -> bool:
+            try:
+                self.tools.sandbox.validate(path)
+            except (SecurityError, OSError):
+                return False  # a link or junction that leaves the workspace
+            return True
+
         try:
             found = sorted(
                 path.relative_to(self.workspace).as_posix()
                 for path in self.workspace.glob(pattern)
                 if path.is_file()
                 and not any(part in _IGNORED_DIRS for part in path.parts)
+                and inside(path)
             )
         except (OSError, ValueError) as exc:
             return ToolResult(False, f"Bad pattern {pattern!r}: {exc}", {"pattern": pattern})

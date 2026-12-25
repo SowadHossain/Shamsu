@@ -4,6 +4,14 @@ One entry per completed task, newest at the top. Raw model/test output lives in
 `logs/test-runs/<date>-<task>.log`. Since 2026-12-25 that folder is kept locally
 and not published; older logs are in git history at `cead4b7`.
 
+### 2026-12-25 - Search could read files outside the project
+Files edited: `shamsu/tools/agent_tools.py`, `shamsu/agents/simple_chat.py`,
+`tests/test_search_stays_inside.py` (new)
+What changed: `search_files` followed links and junctions out of the project, and
+`find_files` accepted `../`. Both now check each path with the same sandbox as
+`read_file` (audit F03).
+Tests: 6 new, using a real junction on Windows | Log: logs/test-runs/2026-12-25-issue-fixes.log
+
 ### 2026-12-25 - A chained command could skip approval
 Files edited: `shamsu/safety/commands.py`, `shamsu/agents/simple_chat.py`,
 `tests/test_command_approval.py` (new), `tests/test_agent_tools.py`

@@ -2023,6 +2023,10 @@ class AgentToolRegistry:
             full = base / rel
             if ext_filter and full.suffix.lower() not in ext_filter:
                 continue
+            try:
+                self.sandbox.validate(full)
+            except (SecurityError, OSError):
+                continue  # reached through a link or junction that leaves the workspace
             if not _is_readable_text(full):
                 continue
             files_scanned += 1
