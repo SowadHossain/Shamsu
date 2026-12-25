@@ -14,7 +14,8 @@ dependencies = [
     "pydantic>=2.7",
     "instructor>=1.3",
     "json-repair>=0.25",
-    "tokenizers>=0.21",
+    # 1.0 removed `Tokenizer.encode`, which token counting is built on.
+    "tokenizers>=0.21,<1",
 
     # Retrieval — zero/near-zero RAM cost (see ENGINEERING_HARNESS.md)
     "rank_bm25>=0.2",

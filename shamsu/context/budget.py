@@ -358,6 +358,10 @@ def _load_tokenizer():
     if not TOKENIZER_ASSET.exists():
         return None
     try:
-        return Tokenizer.from_file(str(TOKENIZER_ASSET))
+        tokenizer = Tokenizer.from_file(str(TOKENIZER_ASSET))
+        # Used once here, so a release with a different API falls back to the
+        # estimate instead of failing every turn (tokenizers 1.0 did).
+        _ = tokenizer.encode("probe").ids
+        return tokenizer
     except Exception:
         return None

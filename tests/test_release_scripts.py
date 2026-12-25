@@ -32,10 +32,21 @@ def test_unix_scripts_are_committed_with_lf_endings():
         assert b"\r\n" not in path.read_bytes(), path
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
+def _working_bash() -> str | None:
+    """Windows ships a `bash.exe` that only prints how to install Linux."""
+    path = shutil.which("bash")
+    if path is None:
+        return None
+    probe = subprocess.run([path, "-c", "exit 0"], capture_output=True, check=False)
+    return path if probe.returncode == 0 else None
+
+
 def test_unix_lifecycle_scripts_parse_with_bash():
+    bash = _working_bash()
+    if bash is None:
+        pytest.skip("no working bash")
     result = subprocess.run(
-        ["bash", "-n", *(path.relative_to(ROOT).as_posix() for path in UNIX_SCRIPTS)],
+        [bash, "-n", *(path.relative_to(ROOT).as_posix() for path in UNIX_SCRIPTS)],
         cwd=ROOT,
         capture_output=True,
         text=True,

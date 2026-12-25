@@ -11,7 +11,9 @@ synthesizer and a player as constructor arguments for exactly that reason.
 """
 from __future__ import annotations
 
+import sys
 import threading
+import types
 
 import pytest
 
@@ -204,7 +206,6 @@ def test_kokoro_never_asks_onnxruntime_for_the_gpu(tmp_path, monkeypatch) -> Non
     someone pip-installs onnxruntime-gpu for something else, a spoken reply
     still cannot evict the coder model from VRAM.
     """
-    import kokoro_onnx
     import onnxruntime as rt
 
     seen: dict[str, object] = {}
@@ -215,7 +216,10 @@ def test_kokoro_never_asks_onnxruntime_for_the_gpu(tmp_path, monkeypatch) -> Non
             seen["threads"] = getattr(sess_options, "intra_op_num_threads", None)
 
     monkeypatch.setattr(rt, "InferenceSession", FakeSession)
-    monkeypatch.setattr(kokoro_onnx.Kokoro, "from_session", staticmethod(lambda s, v: FakeKokoro()))
+    # Stood in for, so this runs without the optional voice packages.
+    kokoro_onnx = types.ModuleType("kokoro_onnx")
+    kokoro_onnx.Kokoro = types.SimpleNamespace(from_session=lambda s, v: FakeKokoro())
+    monkeypatch.setitem(sys.modules, "kokoro_onnx", kokoro_onnx)
 
     model, voices = tmp_path / "m.onnx", tmp_path / "v.bin"
     model.write_bytes(b"x")
@@ -247,7 +251,7 @@ def test_the_default_voice_is_the_one_shamsu_speaks_with(no_model_needed) -> Non
     not set SHAMSU_VOICE_NAME, which is most of them."""
     fake = FakeKokoro()
     engine = KokoroSpeechEngine.from_settings(SpeechSettings())
-    engine._kokoro = fake
+    engine._kokoro, engine._player = fake, collecting_player([])
 
     engine.speak("Who is speaking.")
 
@@ -257,7 +261,7 @@ def test_the_default_voice_is_the_one_shamsu_speaks_with(no_model_needed) -> Non
 def test_an_explicit_voice_name_beats_the_default(no_model_needed) -> None:
     fake = FakeKokoro()
     engine = KokoroSpeechEngine.from_settings(SpeechSettings(voice_name="bf_emma"))
-    engine._kokoro = fake
+    engine._kokoro, engine._player = fake, collecting_player([])
 
     engine.speak("Who is speaking.")
 

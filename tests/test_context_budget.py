@@ -53,6 +53,25 @@ def test_count_tokens_falls_back_when_asset_missing(monkeypatch, tmp_path):
         budget._load_tokenizer.cache_clear()
 
 
+def test_an_incompatible_tokenizers_release_falls_back_to_the_estimate(monkeypatch):
+    """tokenizers 1.0 loads the file but has no `encode`. That failed every turn
+    of a fresh install."""
+    tokenizers = pytest.importorskip("tokenizers")
+
+    class WithoutEncode:
+        @staticmethod
+        def from_file(_path):
+            return object()
+
+    monkeypatch.setattr(tokenizers, "Tokenizer", WithoutEncode)
+    budget._load_tokenizer.cache_clear()
+    text = "def add(a,b): return a+b"
+    try:
+        assert budget.count_tokens(text) == len(text) // budget.CHARS_PER_TOKEN_ESTIMATE
+    finally:
+        budget._load_tokenizer.cache_clear()
+
+
 def test_tokenizer_asset_is_vendored_under_context_assets():
     assert budget.TOKENIZER_ASSET == Path(budget.__file__).resolve().parent / "assets" / "qwen3-tokenizer.json"
 

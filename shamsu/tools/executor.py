@@ -17,6 +17,8 @@ from collections.abc import Callable
 from contextvars import ContextVar
 from pathlib import Path
 
+import psutil
+
 from shamsu.action_ledger.ledger import ActionLedger
 from shamsu.diagnostics.digest import DiagnosticDigest
 from shamsu.diagnostics.setup import DiagnosticsWorkspace
@@ -486,7 +488,10 @@ def pid_alive(pid: int) -> bool:
             )
             return str(pid) in (completed.stdout or "")
         os.kill(pid, 0)
-    except ProcessLookupError:
+        # A child that exited and was never waited for still answers signal 0,
+        # so a stopped server read as running for the rest of the session.
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except (ProcessLookupError, psutil.NoSuchProcess):
         return False
     except PermissionError:
         return True

@@ -198,10 +198,20 @@ def test_a_server_returns_promptly_and_keeps_serving(tmp_path: Path):
     assert "still running" in stdout
 
     # ...and it is genuinely reachable, which is what the agent could never do.
+    # Retried: on macOS http.server looks up its own host name between taking the
+    # port and answering on it, which took over ten seconds in CI.
     from urllib.request import urlopen
 
-    with urlopen("http://localhost:8791/hello.txt", timeout=10) as response:
-        assert response.read().decode() == "it serves"
+    deadline = time.monotonic() + 60
+    while True:
+        try:
+            with urlopen("http://localhost:8791/hello.txt", timeout=10) as response:
+                assert response.read().decode() == "it serves"
+            break
+        except OSError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.5)
 
 
 def test_a_command_that_exits_on_its_own_is_reported_normally(tmp_path: Path):

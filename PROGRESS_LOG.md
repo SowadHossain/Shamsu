@@ -4,6 +4,20 @@ One entry per completed task, newest at the top. Raw model/test output lives in
 `logs/test-runs/<date>-<task>.log`. Since 2026-12-25 that folder is kept locally
 and not published; older logs are in git history at `cead4b7`.
 
+### 2026-12-26 - Fixed a broken fresh install, the terminal closing without Ollama, and red CI
+Files edited: `pyproject.toml`, `shamsu/context/budget.py`, `shamsu/cli/repl.py`,
+`shamsu/integrations/telegram/webhook.py`, `shamsu/tools/executor.py`,
+`shamsu/verify/contract.py`, tests for each, `tests/test_{voice_engines,release_scripts,
+server_commands_and_shell}.py`
+What changed: `tokenizers` 1.0 (15 December) removed the call Shamsu counts text with, so any
+fresh install failed on every turn; it is now held below 1.0, and an unknown version falls
+back to an estimate. `/django fix-tests` and `/web` report a missing model server instead of
+closing the terminal. The Telegram receiver always answers a refused call. On Mac and Linux, a
+stopped background server is no longer listed as running, and a full path in a request is
+recognised. Five tests no longer depend on what is installed on one laptop.
+Tests: full suite on Windows, 3857 tests, 3855 passed, 2 skipped; the flaky receiver test failed
+28 of 150 runs before and 0 of 150 after | Log: logs/test-runs/2026-12-26-fresh-install-and-ci.log
+
 ### 2026-12-26 - Removed the old routing mode
 Files edited: 29 modules deleted (among them `shamsu/agents/{orchestrator,qa_workflow,
 audit_workflow,doc_workflow,test_generation_workflow}.py`, `shamsu/runtime/engine.py`,

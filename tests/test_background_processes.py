@@ -21,6 +21,7 @@ The cleanup existed and was correctly written: a `_DETACHED` registry and a
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -113,6 +114,19 @@ def test_a_record_for_a_dead_pid_is_dropped_on_sight(workspace):
     )
     assert background_processes(workspace) == []
     assert not (directory / "999999.json").exists()
+
+
+def test_a_child_that_exited_is_not_running_even_before_anyone_waits_for_it():
+    """On Mac and Linux it stays in the process table until it is waited for,
+    so a server that had stopped was still listed as running."""
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    try:
+        deadline = time.monotonic() + 20
+        while pid_alive(child.pid) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert not pid_alive(child.pid)
+    finally:
+        child.wait(timeout=20)
 
 
 def test_an_unreadable_record_is_dropped_rather_than_raising(workspace):
