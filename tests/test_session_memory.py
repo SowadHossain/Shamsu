@@ -93,9 +93,8 @@ def test_generate_title_from_prompt_examples():
         assert generate_title_from_prompt(greeting) == "Untitled Session"
     # Titles are bounded and title-cased.
     title = generate_title_from_prompt("refactor the authentication middleware layer thoroughly")
-    assert len(title) <= 60
-    assert title == title  # deterministic
-    assert title.istitle() or any(w.isupper() for w in title.split())
+    assert title == "Refactor Authentication Middleware Layer Thoroughly"
+    assert len(generate_title_from_prompt("refactor " + "authentication " * 20)) <= 60
 
 
 def test_maybe_auto_title_renames_on_first_meaningful_prompt(tmp_path: Path):

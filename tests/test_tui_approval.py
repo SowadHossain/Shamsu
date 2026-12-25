@@ -125,7 +125,9 @@ def test_await_without_a_question_does_not_block():
 
 def test_the_statusline_shouts_while_a_question_is_open():
     app = _app()
-    plain = lambda: "".join(text for _style, text in app._statusline())
+
+    def plain() -> str:
+        return "".join(text for _style, text in app._statusline())
 
     assert "APPROVAL" not in plain()
     app.open_approval(_Record())

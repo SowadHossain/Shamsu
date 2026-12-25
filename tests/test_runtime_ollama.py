@@ -40,7 +40,7 @@ def test_llm_manager_accepts_local_urls():
 
 
 def test_llm_manager_rejects_remote_urls():
-    with pytest.raises(ValueError, match="local Ollama"):
+    with pytest.raises(ValueError, match="not explicitly configured"):
         LLMManager("https://api.example.com")
 
 

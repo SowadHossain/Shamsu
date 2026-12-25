@@ -11,7 +11,7 @@ Frozen on Day 1. Treat changes as a team decision, not a solo edit.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Optional, Literal, Any
 
@@ -97,7 +97,9 @@ class TaskState:
     task_id: str
     user_request: str
     steps: list[TaskStep]
-    created_at: str = field(default_factory=lambda: datetime.utcnow().isoformat())
+    created_at: str = field(
+        default_factory=lambda: datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
+    )
     current_step: int = 0
 
     def next_pending(self) -> Optional[TaskStep]:

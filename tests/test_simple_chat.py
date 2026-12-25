@@ -2769,6 +2769,9 @@ def test_a_telegram_message_runs_the_same_loop_as_the_desktop(tmp_path, monkeypa
         def __init__(self, *args, **kwargs):
             used.append("simple")
 
+        def cancel(self):
+            return False
+
         async def run(self, text):
             from shamsu.agents.simple_chat import SimpleChatResult
 
@@ -4956,7 +4959,7 @@ def test_a_file_finished_before_the_turn_ends_is_not_failed_for_being_unfinished
     asyncio.run(loop.run("build game.js in two pieces"))
 
     assert not [e for e in ledger.events if e["type"] == "verification_failed"]
-    assert [e for e in ledger.events if e["type"] == "verification_passed"]
+    assert [e for e in ledger.events if e["type"] == "verification_inconclusive"]
 
 
 def test_a_complete_javascript_file_passes(tmp_path, monkeypatch):
@@ -4973,8 +4976,10 @@ def test_a_complete_javascript_file_passes(tmp_path, monkeypatch):
 
     report = _verify_json(loop, ["ok.js"])
 
+    # No fault found, and no claim that it was parsed: only brackets were compared.
     assert report["ok"] is True
-    assert report["data"]["checked"] == ["ok.js"]
+    assert report["data"]["balanced"] == ["ok.js"]
+    assert report["data"]["checked"] == []
 
 
 def test_python_is_still_compiled(tmp_path):
@@ -5017,9 +5022,9 @@ def test_matching_brackets_are_not_reported_as_a_syntax_check(tmp_path):
     assert report["data"]["checked"] == ["good.py"]
     assert report["data"]["balanced"] == ["bad.ts"]
     assert "Brackets match in bad.ts" in report["message"]
-    events = ledger.events_path.read_text(encoding="utf-8")
-    assert "syntax:good.py" in events
-    assert "syntax:bad.ts" not in events
+    events = [json.loads(line) for line in ledger.events_path.read_text("utf-8").splitlines()]
+    passed = [e["verifier_id"] for e in events if e["type"] == "verification_passed"]
+    assert passed == ["syntax:good.py"]
 
 
 def test_node_check_is_used_when_node_is_installed(tmp_path, monkeypatch):
@@ -5958,19 +5963,41 @@ def test_a_broken_written_file_records_a_verification_failure(tmp_path, monkeypa
     assert failures[0]["verifier_id"] == "syntax:main.js"
 
 
-def test_a_good_written_file_records_a_pass(tmp_path, monkeypatch):
-    monkeypatch.setenv("SHAMSU_DISABLE_NODE_CHECK", "1")
+def test_a_good_written_file_records_a_pass(tmp_path):
     ledger = _RecordingLedger()
     loop = _verified(
         tmp_path,
-        [_tool("write_file", filepath="main.js", content="const a = 1;\n"), _text("done")],
+        [_tool("write_file", filepath="main.py", content="a = 1\n"), _text("done")],
         ledger,
         max_rounds=2,
     )
 
-    asyncio.run(loop.run("write main.js"))
+    asyncio.run(loop.run("write main.py"))
 
     assert [e for e in ledger.events if e["type"] == "verification_passed"]
+
+
+def test_a_repaired_file_nobody_can_parse_is_neither_failed_nor_passed(tmp_path):
+    from shamsu.action_ledger.ledger import ActionLedger
+
+    ledger = _RecordingLedger()
+    loop = _verified(
+        tmp_path,
+        [
+            _tool("write_file", filepath="main.ts", content="function f() { ) }\n"),
+            _tool("write_file", filepath="main.ts", content="function f() {}\n"),
+            _text("done"),
+        ],
+        ledger,
+        max_rounds=3,
+    )
+
+    asyncio.run(loop.run("write main.ts"))
+
+    kinds = [e["type"] for e in ledger.events if e["type"].startswith("verification_")]
+    assert "verification_failed" in kinds
+    assert "verification_passed" not in kinds
+    assert not ActionLedger._has_unrecovered_verification_failure(ledger.events)
 
 
 def test_fixing_the_file_later_clears_the_earlier_failure(tmp_path, monkeypatch):
@@ -9138,7 +9165,9 @@ def test_read_file_is_withdrawn_after_three_reads_answered_from_cache(tmp_path):
         "\n".join(f"line_{i} = {i}" for i in range(400)) + "\n", encoding="utf-8"
     )
     loop = _loop(tmp_path, [_text("ok")])
-    offered = lambda: {s["function"]["name"] for s in loop._sent_schemas()}
+
+    def offered() -> set[str]:
+        return {s["function"]["name"] for s in loop._sent_schemas()}
 
     loop._execute("read_file", {"filepath": "big.py", "start_line": 100, "end_line": 250})
     assert "read_file" in offered()
@@ -9574,6 +9603,8 @@ def test_the_speed_reaches_the_display_on_a_status_event(tmp_path):
     into the loop cannot run on a phone."""
     from shamsu.agents.simple_chat import counters_for, set_active_session
 
+    # Built first: a new loop makes its own conversation the active one.
+    loop = _loop(tmp_path, [_text("done")])
     set_active_session("speed-test-3")
     counters = counters_for("speed-test-3")
     counters.last_eval_tokens = 300
@@ -9581,7 +9612,6 @@ def test_the_speed_reaches_the_display_on_a_status_event(tmp_path):
     counters.last_window = 32768
     counters.last_prompt_tokens = 12000
 
-    loop = _loop(tmp_path, [_text("done")])
     fields = loop._meter_fields()
     assert abs(fields["tokens_per_second"] - 30.0) < 0.001
 
@@ -9809,7 +9839,7 @@ def test_the_honest_ratio_never_changes_which_branch_is_taken(tmp_path):
     one was equivalent - it is equivalent only for this one comparison.
     """
     from shamsu.agents.simple_chat import ELIDE_PRESSURE_FRACTION
-    from shamsu.context.budget import count_tokens, messages_tokens
+    from shamsu.context.budget import messages_tokens
 
     for exchanges in (2, 5, 10, 20, 40, 80):
         loop = _loop(tmp_path, [_text("ok")])

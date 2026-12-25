@@ -586,10 +586,13 @@ class ActionLedger:
         latest: dict[str, bool] = {}
         for event in events:
             event_type = str(event.get("type", ""))
-            if event_type not in {"verification_failed", "verification_passed"}:
+            if event_type not in {
+                "verification_failed", "verification_passed", "verification_inconclusive",
+            }:
                 continue
             key = str(event.get("verifier_id") or event.get("command") or "__general__")
-            latest[key] = event_type == "verification_passed"
+            # Inconclusive: what failed before is gone, and nothing proved the rest.
+            latest[key] = event_type != "verification_failed"
         return any(not passed for passed in latest.values())
 
     @staticmethod

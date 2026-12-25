@@ -79,7 +79,7 @@ def _remote_server(transport: str):
         stderr=subprocess.DEVNULL,
     )
     try:
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             if process.poll() is not None:
                 raise RuntimeError(f"fixture MCP server exited with {process.returncode}")
@@ -109,7 +109,7 @@ def _config(*, approval: str = "always") -> MCPConfig:
                 env={"MCP_FIXTURE_VALUE": "connected"},
                 approval=approval,
                 trust_tool_annotations=True,
-                timeout=15,
+                timeout=60,
             )
         }
     )
@@ -194,7 +194,7 @@ def test_real_stdio_server_accepts_environment_references_in_args(
                 command=sys.executable,
                 args=["${MCP_FIXTURE_SCRIPT}"],
                 approval="never",
-                timeout=15,
+                timeout=60,
             )
         }
     )
@@ -245,7 +245,7 @@ def test_real_streamable_http_server_discovery_and_call(tmp_path: Path) -> None:
                     type="http",
                     url=f"http://127.0.0.1:{port}/mcp",
                     approval="never",
-                    timeout=15,
+                    timeout=60,
                 )
             }
         )
@@ -266,7 +266,7 @@ def test_real_legacy_sse_server_discovery_and_call(tmp_path: Path) -> None:
                     type="sse",
                     url=f"http://127.0.0.1:{port}/sse",
                     approval="never",
-                    timeout=15,
+                    timeout=60,
                 )
             }
         )

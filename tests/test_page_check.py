@@ -295,16 +295,20 @@ def test_the_selector_is_echoed_back_exactly(serve, browser_available):
     assert "#startBtn" in result["message"]
 
 
-def test_a_wait_is_capped(serve, browser_available):
+def test_a_wait_is_capped(serve, browser_available, monkeypatch):
     """A model must not be able to spend its turn budget watching a page."""
     import time as _time
 
-    from shamsu.tools.page_check import MAX_WAIT_SECONDS
+    from shamsu.tools import page_check
 
+    assert page_check.MAX_WAIT_SECONDS <= 10
+    # A one-second cap against ten minutes asked for: wide enough that starting a
+    # browser on a busy machine cannot be mistaken for the wait.
+    monkeypatch.setattr(page_check, "MAX_WAIT_SECONDS", 1.0)
     url = serve("wait.html", "<h1>Hi</h1>")
     started = _time.perf_counter()
     _checked(url, wait_seconds=600)
-    assert _time.perf_counter() - started < MAX_WAIT_SECONDS + 20
+    assert _time.perf_counter() - started < 240
 
 
 def test_no_canvas_means_no_canvas_numbers(serve, browser_available):

@@ -4,6 +4,21 @@ One entry per completed task, newest at the top. Raw model/test output lives in
 `logs/test-runs/<date>-<task>.log`. Since 2026-12-25 that folder is kept locally
 and not published; older logs are in git history at `cead4b7`.
 
+### 2026-12-25 - Tests, lint and CI made honest
+Files edited: `tests/conftest.py` and 14 test files, `pyproject.toml`,
+`.github/workflows/ci.yml`, small lint fixes in 8 `shamsu/` files,
+`shamsu/action_ledger/ledger.py`
+What changed: the 8 failing or unreliable tests are fixed, and one that could never
+fail now checks a real value. Tests run in the default mode; only 10 named files still
+use the old router. Before, every file but one was set to the old router. `ruff` is
+pinned to a fixed set of bug-finding rules and passes. CI installs a browser, and its
+smoke run no longer expects success without a model. A repaired file that nothing here
+can parse no longer keeps an old failure, and is not called passed either.
+Not done: about 370 places that catch every exception (BLE001/S110) need reading one by
+one. CI itself has not run, because nothing was pushed.
+Tests: full suite of 4662 on Windows, 4658 passed, 2 skipped, 2 failed. Both failures
+were then fixed and their files rerun clean | Log: logs/test-runs/2026-12-25-issue-fixes.log
+
 ### 2026-12-25 - Long pause on long chats, and a refusal that got lost
 Files edited: `shamsu/context/budget.py`, `shamsu/webui/server.py`, `tests/test_webui.py`
 What changed: trimming a long conversation counted every message again after each cut,

@@ -12,38 +12,6 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 from shamsu.action_ledger.ledger import ActionLedger
-
-# -- the history-elision contract ------------------------------------------
-#
-# An old tool call in the transcript keeps its keys but loses any value that is
-# file content, because a SHORTENED value still reads like the code it came
-# from. Live 2026-08-21 a 9B lost half its patches to exactly that: it retried
-# by copying `old_string` out of its own history, marker and all, and the patch
-# could only answer "old_string not found".
-#
-# Defined here rather than in the chat loop because this is the end that has to
-# refuse. The loop produces these; `patch_file` is what must never accept one.
-
-#: What a dropped content value is replaced with in the history.
-ELIDED_VALUE = "<omitted from history - call read_file for the current text>"
-
-#: The marker the older shortening appended. Still recognised, because
-#: transcripts written before this fix are on disk and still resume.
-LEGACY_ELISION_MARKER = "...[elided]"
-
-
-def looks_elided(value: str) -> bool:
-    """True when *value* is a fragment of history rather than real content.
-
-    Checked on the way IN, not only on the way out. The harness cannot be the
-    only thing that ever produces one of these: a model that has seen the
-    marker often enough writes it itself, and an old transcript still carries
-    the legacy form.
-    """
-    text = str(value or "")
-    return ELIDED_VALUE in text or LEGACY_ELISION_MARKER in text
-
-
 from shamsu.indexer.policy import walk_workspace_files
 from shamsu.mcp.manager import MCPManager, get_shared_mcp_manager, summarize_mcp_result
 from shamsu.patch.transactions import TransactionWorkspace
@@ -96,6 +64,36 @@ from shamsu.tools.workspace import (
     is_readable_text_file,
 )
 from shamsu.types import ApprovalRequest
+
+# -- the history-elision contract ------------------------------------------
+#
+# An old tool call in the transcript keeps its keys but loses any value that is
+# file content, because a SHORTENED value still reads like the code it came
+# from. Live 2026-08-21 a 9B lost half its patches to exactly that: it retried
+# by copying `old_string` out of its own history, marker and all, and the patch
+# could only answer "old_string not found".
+#
+# Defined here rather than in the chat loop because this is the end that has to
+# refuse. The loop produces these; `patch_file` is what must never accept one.
+
+#: What a dropped content value is replaced with in the history.
+ELIDED_VALUE = "<omitted from history - call read_file for the current text>"
+
+#: The marker the older shortening appended. Still recognised, because
+#: transcripts written before this fix are on disk and still resume.
+LEGACY_ELISION_MARKER = "...[elided]"
+
+
+def looks_elided(value: str) -> bool:
+    """True when *value* is a fragment of history rather than real content.
+
+    Checked on the way IN, not only on the way out. The harness cannot be the
+    only thing that ever produces one of these: a model that has seen the
+    marker often enough writes it itself, and an old transcript still carries
+    the legacy form.
+    """
+    text = str(value or "")
+    return ELIDED_VALUE in text or LEGACY_ELISION_MARKER in text
 
 # Extensions the read tools will return as text (a superset of WorkspaceTool's
 # TEXT_EXTENSIONS so common source files like .jsx/.vue/.go are readable).

@@ -133,10 +133,10 @@ def _split_output_filter(command: str):
             return command, None
         if kind == "head":
             count = int(match.group(1))
-            return head, lambda out: chr(10).join(out.splitlines()[:count])
+            return head, lambda out, count=count: chr(10).join(out.splitlines()[:count])
         if kind == "tail":
             count = int(match.group(1))
-            return head, lambda out: chr(10).join(out.splitlines()[-count:])
+            return head, lambda out, count=count: chr(10).join(out.splitlines()[-count:])
         if kind == "wc":
             return head, lambda out: str(len(out.splitlines()))
         raw = match.group("pattern")
@@ -154,7 +154,7 @@ def _split_output_filter(command: str):
                 re.escape(raw), re.IGNORECASE if insensitive else 0
             )
 
-        def _grep(out: str) -> str:
+        def _grep(out: str, needle: re.Pattern[str] = needle, invert: bool = invert) -> str:
             kept = [
                 line
                 for line in out.splitlines()
@@ -355,7 +355,7 @@ def _run_command_bounded(
             return subprocess.CompletedProcess(
                 command, STOPPED_EXIT_CODE, stdout, f"{stderr}Stopped by the user."
             )
-        raise subprocess.TimeoutExpired(command, timeout_seconds, output=stdout, stderr=stderr)
+        raise subprocess.TimeoutExpired(command, timeout_seconds, output=stdout, stderr=stderr) from None
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 

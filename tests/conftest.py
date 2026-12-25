@@ -17,24 +17,32 @@ def _memory_queue_cleanup():
     reset_memory_queues(timeout=0.2)
 
 
+#: The only files whose tests start a request in the OLD router. Everything else
+#: runs in the mode people use. Until 2026-12-25 this was the other way round:
+#: every file but one was pinned to the old router, so a new test silently
+#: covered code nobody runs. Do not add to it; the list goes when the router does.
+LEGACY_ROUTER_FILES = frozenset(
+    {
+        "test_action_ledger_integration.py",
+        "test_composite_routing.py",
+        "test_conversational_routing.py",
+        "test_noninteractive_runner.py",
+        "test_plan_mode.py",
+        "test_plan_pause_on_question.py",
+        "test_prd_execution.py",
+        "test_real_indexed_qa.py",
+        "test_task_contracts.py",
+        "test_telegram_remote_control.py",
+    }
+)
+
+
 @pytest.fixture(autouse=True)
-def _pin_legacy_routing(monkeypatch, request):
-    """Existing tests drive `_handle_request` to assert ROUTER behaviour.
-
-    Simple mode is now the production default and short-circuits that router
-    before it runs, so without this those tests would silently stop testing what
-    they were written for - and worse, they would reach a real Ollama and hang,
-    because the simple loop builds a live client.
-
-    The router still ships behind SHAMSU_LEGACY_ROUTING, so pinning it here is
-    what those tests actually mean. `tests/test_simple_chat.py` owns the new
-    default and opts out.
-    """
-    if request.node.fspath.basename == "test_simple_chat.py":
-        yield
-        return
-    monkeypatch.setenv("SHAMSU_LEGACY_ROUTING", "1")
-    yield
+def _choose_the_router(monkeypatch, request):
+    if request.node.fspath.basename in LEGACY_ROUTER_FILES:
+        monkeypatch.setenv("SHAMSU_LEGACY_ROUTING", "1")
+    else:
+        monkeypatch.delenv("SHAMSU_LEGACY_ROUTING", raising=False)
 
 
 class _AlwaysOpenAbstractService:
@@ -152,7 +160,7 @@ def _no_live_ollama(monkeypatch):
             monkeypatch.setattr(ollama.AsyncClient, name, refuse_async, raising=False)
 
     # The SDK is only half of it. `LLMManager` - which the legacy path uses, and
-    # which `_pin_legacy_routing` above steers nearly every test file into -
+    # which `_choose_the_router` above steers some test files into -
     # talks to `/api/generate` and `/api/chat` with RAW httpx
     # (`llm/manager.py:290`, `:497`), so patching the ollama package alone left
     # the busiest route to a live server wide open. That is why the suite still

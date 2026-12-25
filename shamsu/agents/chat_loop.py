@@ -4200,7 +4200,6 @@ _GENERIC_OPTION_WORDS = {
     "main",
     "jsx",
     "tsx",
-    "page",
     "file",
 }
 _PLANNER_PERMISSION_RE = re.compile(

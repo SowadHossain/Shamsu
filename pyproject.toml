@@ -73,7 +73,9 @@ voice-piper = [
 dev = [
     "pytest>=8.2",
     "pytest-asyncio>=0.23",
-    "ruff>=0.4",
+    # `timeout` below is ignored without it.
+    "pytest-timeout>=2.3",
+    "ruff>=0.16,<0.17",
 ]
 
 # NOTE: intentionally NO [project.scripts] entry point. SHAMSU ships a managed
@@ -117,3 +119,14 @@ markers = [
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+
+# Chosen here rather than left to ruff's defaults, which change between versions:
+# an upgrade turned a clean run into 1,086 errors and nobody read them. These are
+# the rules that find bugs. Not yet on: BLE001/S110, about 370 places that catch
+# every exception, each of which needs reading before it is changed.
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B", "PLE", "PLR0124", "PLW0127", "PLW0129", "DTZ003"]
+ignore = [
+    "B010", # setattr with a constant is how a private marker is put on a function here
+    "B905", # zip() without strict=: several of these stop at the shorter list on purpose
+]

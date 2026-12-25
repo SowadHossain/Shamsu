@@ -4377,7 +4377,7 @@ def _pull_models_with_progress(
             exit_code = pull_model_streaming(
                 ollama_path,
                 model,
-                progress_callback=lambda _chunk: progress.advance(task_id),
+                progress_callback=lambda _chunk, task_id=task_id: progress.advance(task_id),
             )
             results[model] = exit_code
             progress.update(
@@ -10014,7 +10014,7 @@ def _safe_plan_list(value: Any, limit: int, max_chars: int) -> list[str]:
 
 def _compiled_milestones_as_plan_items(milestones: list[str]) -> list[dict[str, str]]:
     result: list[dict[str, str]] = []
-    for index, milestone in enumerate(milestones[:12], start=1):
+    for milestone in milestones[:12]:
         milestone_id = _milestone_id_from_line(milestone)
         title = milestone.split(":", 1)[1].strip() if ":" in milestone else milestone
         result.append(

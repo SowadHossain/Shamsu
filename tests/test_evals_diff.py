@@ -173,7 +173,8 @@ def test_a_directory_argument_takes_its_newest_report(tmp_path):
     folder.mkdir()
     old = Path(_report(folder, "old.json", {"a": (0, 3)}))
     new = Path(_report(folder, "new.json", {"a": (3, 3)}))
-    import os, time
+    import os
+    import time
 
     os.utime(old, (time.time() - 500, time.time() - 500))
 

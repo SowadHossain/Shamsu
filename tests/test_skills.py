@@ -187,7 +187,9 @@ def test_skills_suggest_alias_and_close_name_hint(tmp_path: Path):
     handle_skills_command("skills show reactvite", tmp_path, typo_console)
     typo_output = typo_console.export_text()
 
-    assert "react-vite" in suggest_output
+    # One skill, the one a turn would really get: an empty folder is not a React
+    # project, so the PRD skill is the better match for this request.
+    assert "How this project does prd-planner" in suggest_output
     assert "Did you mean:" in typo_output
     assert "react-vite" in typo_output
 

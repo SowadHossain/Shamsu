@@ -459,8 +459,8 @@ class LocalShamsuSessionGateway:
             f"turn-{session_id or 'session'}-{int(time.time() * 1000)}"
         )
         run = register_run(run_id, session_logger=logger, action_ledger=ledger)
-        run.on_cancel = loop.cancel
         try:
+            run.on_cancel = loop.cancel
             result = asyncio.run(loop.run(text))
         except asyncio.CancelledError:
             complete_run(run_id, RunStatus.CANCELLED, "Stopped by the user.")

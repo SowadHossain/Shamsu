@@ -8466,19 +8466,22 @@ class SimpleChatLoop:
         except (ValueError, TypeError):  # pragma: no cover - defensive
             return
         for relative in data.get("checked") or []:
-            self._log_verdict(True, str(relative), "")
+            self._log_verdict("passed", str(relative), "")
+        for relative in data.get("balanced") or []:
+            # Clears an earlier failure of this file without claiming a pass.
+            self._log_verdict("inconclusive", str(relative), "only brackets were compared")
         for problem in data.get("problems") or []:
             # "path: detail" - the path is what the verdict is keyed on, and a
             # problem without one still has to fail the run, so it gets the
             # whole string as its key rather than being dropped.
             text = str(problem)
             relative = text.split(":", 1)[0].strip() if ":" in text else text
-            self._log_verdict(False, relative, text)
+            self._log_verdict("failed", relative, text)
 
-    def _log_verdict(self, passed: bool, relative: str, detail: str) -> None:
+    def _log_verdict(self, verdict: str, relative: str, detail: str) -> None:
         try:
             self.action_ledger.log_event(
-                "verification_passed" if passed else "verification_failed",
+                f"verification_{verdict}",
                 verifier_id=f"syntax:{relative.lower()}",
                 path=relative,
                 detail=detail,
@@ -8661,7 +8664,7 @@ class SimpleChatLoop:
                 continue
             if self._still_being_built(path):
                 self._log_verdict(
-                    False,
+                    "failed",
                     relative,
                     f"{relative}: {detail} - and the turn ended with it still open",
                 )
