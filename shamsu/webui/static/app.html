@@ -4,151 +4,152 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta name="description" content="A local coding workspace for projects, conversations, tools, and verified changes.">
-<title>Shamsu workspace</title>
+<meta name="description" content="A coding agent that runs on your own computer.">
+<title>Shamsu</title>
+<script src="./theme.js"></script>
 <link rel="stylesheet" href="./app.css">
 </head>
 <body>
-<noscript><p class="noscript">Shamsu needs JavaScript to connect to the local service. Enable it and reload this page.</p></noscript>
+<noscript><p class="noscript">Shamsu needs JavaScript. Turn it on and reload this page.</p></noscript>
+<!-- One drawing per icon. The page points at these with <use>. -->
+<svg hidden>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 5H6a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-6M10 14l.6-2.6L18 4l2 2-7.4 7.4z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m15.5 15.5 4 4"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 8h9M17 8h3M4 16h3M11 16h9"/><circle cx="15" cy="8" r="2"/><circle cx="9" cy="16" r="2"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M7 3.5h7l4 4v13H7zM14 3.500v4h4"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7.500" y="7.500" width="9" height="9" rx="1.500" fill="currentColor"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 4 3 19h18zM12 10v4M12 16.800v.1"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H10l-4 4v-4H4z"/></symbol>
+  <symbol id="i-term" viewBox="0 0 24 24"><path d="m5 7 5 5-5 5M12 18h7"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.500 4.500 4.500L19 7.500"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><path d="M9 8h10v12H9zM15 8V4H5v12h4"/></symbol>
+  <symbol id="i-web" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c5 5 5 11 0 16-5-5-5-11 0-16z"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M6 4h12v16l-6-4-6 4z"/></symbol>
+</svg>
 <div id="app">
-<header id="appbar">
-  <div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m5 6 6 6-6 6M13 18h6"/></svg><span>Shamsu</span></div>
-  <div class="appbar-actions"><span id="service-state" role="status">Connecting to service</span><button id="open-settings" class="ghost-btn" type="button">Settings</button></div>
-</header>
-<aside id="sidebar" aria-label="Projects and conversations">
-  <header class="rail-head"><h2>Projects</h2><button id="add-workspace" class="icon-btn" disabled title="Add a project" aria-label="Add a project" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></header>
-  <div class="rail-search"><label class="visually-hidden" for="filter">Search conversations</label><input id="filter" type="search" placeholder="Search conversations" autocomplete="off" spellcheck="false"></div>
-  <nav id="tree" aria-label="Workspaces and threads"><p class="ws-empty">Loading projects</p></nav>
-  <footer class="rail-foot"><p>Your local coding agent</p><span id="rail-model">Checking model</span></footer>
+<aside id="sidebar" aria-label="Projects and chats">
+  <header class="brand"><span>Shamsu</span><button id="new-thread" class="icon-btn" type="button" title="New chat" aria-label="New chat" hidden><svg aria-hidden="true"><use href="#i-edit"/></svg></button></header>
+  <div class="search"><svg aria-hidden="true"><use href="#i-search"/></svg><label class="visually-hidden" for="filter">Search chats</label><input id="filter" type="search" placeholder="Search chats" autocomplete="off" spellcheck="false"><kbd>Ctrl K</kbd></div>
+  <div class="rail-title"><h2>Projects</h2><button id="add-workspace" class="icon-btn" type="button" title="Add a project" aria-label="Add a project" disabled><svg aria-hidden="true"><use href="#i-plus"/></svg></button></div>
+  <nav id="tree" aria-label="Chats"><p class="ws-empty">Loading projects</p></nav>
+  <button id="open-settings" class="foot-link" type="button"><svg aria-hidden="true"><use href="#i-gear"/></svg>Settings</button>
+  <p class="service"><span id="service-state" role="status">Connecting</span></p>
 </aside>
 <div id="rail-scrim" aria-hidden="true"></div>
-<main id="main">
+<main id="main" class="home">
   <header id="thread-head">
-    <button id="rail-toggle" class="icon-btn" title="Toggle projects" aria-label="Toggle sidebar" aria-controls="sidebar" aria-expanded="true" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-    <div class="head-left"><h1 id="thread-title">Your workspace</h1><span id="thread-sub">Projects, conversations, and changes in one place</span></div>
-    <div class="head-right"><span id="run-pill" class="pill" hidden>Idle</span><button id="new-thread" class="ghost-btn" type="button" hidden>New conversation</button><button id="inspector-toggle" class="icon-btn" aria-label="Run details" aria-controls="run-inspector" aria-expanded="false" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="4" y="4" width="16" height="16"/><path d="M14 4v16"/></svg></button></div>
+    <button id="rail-toggle" class="icon-btn" type="button" title="Show or hide chats" aria-label="Show or hide chats" aria-controls="sidebar" aria-expanded="true"><svg aria-hidden="true"><use href="#i-menu"/></svg></button>
+    <h1 id="thread-title">New chat</h1><span id="thread-sub"></span>
   </header>
-  <div id="scroller"><div id="conversation"><div id="welcome" class="welcome"><svg class="welcome-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="m5 6 6 6-6 6M13 18h6"/></svg><h2>What are we building?</h2><p>Choose a project, then give Shamsu a task. Work continues here when you leave the page.</p><div class="starters"><button class="starter" type="button" data-prompt="Find and fix a bug in this project, then run the relevant tests.">Fix a bug</button><button class="starter" type="button" data-prompt="Help me build a feature in this project. First inspect the existing structure.">Build a feature</button><button class="starter" type="button" data-prompt="Review this project for correctness and explain the highest priority issues. Do not modify files.">Review code</button></div></div></div></div>
-  <button id="jump" type="button" hidden><span id="jump-count">0</span> new events</button>
-  <div id="composer-wrap">
-    <div id="queue-strip" hidden></div><div id="palette" hidden role="listbox" aria-label="Commands"></div>
-    <label class="composer-label" for="prompt">Task</label>
-    <form id="composer" autocomplete="off"><textarea id="prompt" rows="2" placeholder="Describe a change, ask a question, or paste an error" spellcheck="false" disabled aria-describedby="composer-hint"></textarea><button id="send" type="submit" class="send" title="Send task" aria-label="Send" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button><button id="stop" type="button" class="send" title="Stop this run" aria-label="Stop this run" hidden><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 7h10v10H7z"/></svg></button></form>
-    <div class="composer-bottom"><span id="composer-scope">Choose a project to begin</span><span>Enter to send, Shift + Enter for a new line</span></div><p class="composer-hint" id="composer-hint" role="status" aria-live="polite"></p>
+  <div id="banner" hidden><svg aria-hidden="true"><use href="#i-warn"/></svg><p id="runtime-message" role="status"></p><button id="runtime-setup" type="button" class="btn">Set up</button></div>
+  <div id="scroller"><div id="conversation"><div class="welcome"><h2>Connecting to Shamsu</h2></div></div></div>
+  <div id="dock">
+    <button id="jump" class="btn" type="button" hidden>New activity below</button>
+    <div id="palette" hidden role="listbox" aria-label="Commands"></div>
+    <div id="unit">
+      <div id="approval-list" aria-live="polite"></div>
+      <div id="queue-strip" hidden></div>
+      <form id="composer" autocomplete="off">
+        <label class="visually-hidden" for="prompt">Message</label>
+        <textarea id="prompt" rows="2" placeholder="Describe a change, ask a question, or paste an error" spellcheck="false" disabled></textarea>
+        <div class="tools-row">
+          <select id="model-quick" aria-label="Model" title="Model" hidden></select>
+          <span class="spacer"></span>
+          <span id="memory-used" hidden><i aria-hidden="true"></i><span></span></span>
+          <button id="stop" type="button" class="send" title="Stop" aria-label="Stop" hidden><svg aria-hidden="true"><use href="#i-stop"/></svg></button>
+          <button id="send" type="submit" class="send" title="Send (Enter)" aria-label="Send" disabled><svg aria-hidden="true"><use href="#i-up"/></svg></button>
+        </div>
+      </form>
+    </div>
+  </div>
+  <div id="starters">
+    <button class="starter" type="button" data-prompt="Find and fix a bug in this project, then run the relevant tests."><svg aria-hidden="true"><use href="#i-warn"/></svg>Find and fix a bug</button>
+    <button class="starter" type="button" data-prompt="Help me build a feature in this project. First inspect the existing structure."><svg aria-hidden="true"><use href="#i-edit"/></svg>Build a feature</button>
+    <button class="starter" type="button" data-prompt="Review this project for correctness and explain the highest priority issues. Do not modify files."><svg aria-hidden="true"><use href="#i-search"/></svg>Review the code without changing it</button>
   </div>
 </main>
-<aside id="run-inspector" aria-label="Run details">
-  <header class="inspector-head"><h2>Run details</h2><button id="close-inspector" type="button" class="icon-btn" aria-label="Close run details">&times;</button></header>
-  <section class="inspector-section"><h3>Service</h3><p id="runtime-message" role="status">Checking the local worker</p><dl class="runtime-facts"><div><dt>Worker</dt><dd id="worker-state">Checking</dd></div><div><dt>Model</dt><dd id="runtime-model">Checking</dd></div><div><dt>Waiting conversations</dt><dd id="runtime-queue">Not measured</dd></div></dl><button id="runtime-setup" type="button" class="btn" hidden>Set up model</button></section>
-  <section class="inspector-section"><h3>Current activity</h3><p id="run-activity">No run in progress. Start with a task in your project.</p></section>
-  <section class="inspector-section"><h3>Approvals</h3><p id="approval-empty">Nothing waiting for approval.</p><div id="approval-list"></div></section>
-  <section class="inspector-section"><h3>Working here</h3><p>Files and conversation history stay in your project. Closing this tab leaves the service running.</p></section>
-</aside>
-  <div id="drawer" hidden>
-    <div id="drawer-scrim"></div>
-    <section id="drawer-panel" role="dialog" aria-modal="true" aria-label="Settings">
-      <header class="drawer-head">
-        <h2>Settings</h2>
-        <button id="close-settings" class="icon-btn" aria-label="Close">&times;</button>
-      </header>
-      <div class="drawer-body">
-        <section class="setting">
-          <h3>Model</h3>
-          <p class="value" id="set-model">Not measured</p>
-          <p class="note" id="model-source">Not measured</p>
-          <label for="model-pick">Coding model</label><div class="row"><select id="model-pick" aria-label="Model"></select></div><div class="row"><button id="model-download" type="button" class="btn">Download configured model</button></div><p id="model-download-status" class="note" aria-live="polite"></p>
-          <p class="note warn" id="model-shadow" hidden>
-            This workspace pins its own model, so the choice above will not apply here.
-          </p>
-        </section>
-
-        <section class="setting">
-          <h3>Context window</h3>
-          <p class="note">Applies everywhere Not measured terminal, web and Telegram.</p>
-          <div class="row" id="ctx-buttons"></div>
-          <p class="meter"><span id="ctx-meter">no turn yet</span></p>
-          <p class="note" id="ctx-env" hidden>
-            Overridden by <code>SHAMSU_CHAT_MAX_CTX</code> in the environment.
-          </p>
-        </section>
-
-        <section class="setting">
-          <h3>Verbosity</h3>
-          <p class="note">How much of a turn every surface shows while it works.</p>
-          <div class="row" id="verb-buttons"></div>
-          <p class="meter" id="verb-kinds">Not measured</p>
-        </section>
-
-        <section class="setting">
-          <h3>Telegram</h3>
-
-          <!-- Token first, then where the bot points, then who may talk to it,
-               then run it. That is also the order you do these in the first
-               time, so the panel reads top to bottom on day one. -->
-          <p class="value" id="set-telegram">Not measured</p>
-          <div class="row">
-            <label class="visually-hidden" for="tg-token">Telegram bot token</label><input id="tg-token" type="password" placeholder="Bot token" autocomplete="off" spellcheck="false">
-            <button id="tg-save" class="btn" type="button">Save</button>
-          </div>
-          <p class="note">
-            Saved to this installation, never displayed again. Paste a new one any
-            time to replace it.
-          </p>
-
-          <h4 class="sub">Workspace</h4>
-          <p class="note">The bot drives one project at a time. Pairings survive a change.</p>
-          <div class="row">
-            <select id="tg-workspace" aria-label="Telegram workspace"></select>
-            <button id="tg-bind" class="btn" type="button">Choose project</button>
-          </div>
-
-          <h4 class="sub">Paired devices</h4>
-          <ul id="tg-pairings" class="pairings"></ul>
-          <div class="row">
-            <button id="tg-pair" class="btn" type="button">Pair a device</button>
-            <span id="tg-code" class="code" hidden></span>
-          </div>
-
-          <h4 class="sub">Connection</h4>
-          <p class="value" id="tg-run">Not measured</p>
-          <dl class="facts" id="tg-facts"></dl>
-          <p class="note danger" id="tg-webhook" hidden></p>
-          <div class="row">
-            <button id="tg-start" class="btn" type="button">Start</button>
-            <button id="tg-stop" class="btn" type="button">Stop</button>
-            <button id="tg-test" class="btn" type="button">Test connection</button>
-            <button id="tg-fix" class="btn danger-btn" type="button" hidden>Delete webhook</button>
-          </div>
-        </section>
-
-        <section class="setting">
-          <h3>Ollama</h3>
-          <p class="value" id="ol-state">Not measured</p>
-          <p class="note" id="ol-loaded">Not measured</p>
-          <div class="row">
-            <button id="ol-unload" class="btn" type="button">Unload models</button>
-          </div>
-        </section>
-
-        <section class="setting">
-          <h3>Active sessions</h3>
-          <ul id="lock-list" class="locks"></ul>
-          <div class="row">
-            <button id="lock-clear" class="btn" type="button">Release abandoned sessions</button>
-          </div>
-          <p class="note">Only abandoned sessions can be released. Active work is protected.</p>
-        </section>
-
-        <section class="setting">
-          <h3>Tools</h3>
-          <ul id="set-tools" class="tools"></ul>
-        </section>
-      </div>
-    </section>
-  </div>
 </div>
-<dialog id="project-dialog" aria-labelledby="project-dialog-title"><form id="project-form"><h2 id="project-dialog-title">Add a project</h2><p>Choose a folder the service can access. In Docker, your projects live under /workspace.</p><label for="project-path">Folder path</label><input id="project-path" name="path" placeholder="/workspace/my-project" autocomplete="off" required><label class="check-label" for="project-create"><input id="project-create" type="checkbox">Create this folder if it does not exist</label><p id="project-error" class="field-error" role="alert"></p><div class="row"><button type="button" class="btn" id="project-cancel">Cancel</button><button type="submit" class="btn primary" id="project-submit">Add project</button></div></form></dialog>
-<dialog id="connect-dialog" aria-labelledby="connect-title"><form id="connect-form"><h2 id="connect-title">Connect to Shamsu</h2><p>This service requires an access token. Use the link printed at startup or the token saved in your service state.</p><label for="access-token">Access token</label><input id="access-token" type="password" autocomplete="off" required><p id="connect-error" class="field-error" role="alert"></p><div class="row"><button class="btn primary" type="submit">Connect</button></div></form></dialog>
+<div id="drawer" class="drawer" hidden>
+  <div id="drawer-scrim"></div>
+  <section id="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <header class="drawer-head"><h2 id="settings-title">Settings</h2><button id="close-settings" class="icon-btn" type="button" aria-label="Close settings"><svg aria-hidden="true"><use href="#i-close"/></svg></button></header>
+    <div class="drawer-body">
+      <section class="setting">
+        <h3>Appearance</h3>
+        <div class="choices" id="theme-buttons"></div>
+      </section>
+
+      <section class="setting">
+        <h3>Model</h3>
+        <p class="value" id="set-model">Loading</p>
+        <p class="note" id="model-source"></p>
+        <div class="row"><label for="model-pick">Use</label><select id="model-pick"></select></div>
+        <p class="note warn" id="model-shadow" hidden>This project sets its own model, so the choice above does not apply here.</p>
+        <div class="row"><button id="model-download" type="button" class="btn">Download model</button></div>
+        <p id="model-download-status" class="note" aria-live="polite"></p>
+      </section>
+
+      <section class="setting">
+        <h3>Chat memory</h3>
+        <p class="note">How much of a chat the model can keep in mind. More uses more graphics memory. Applies in the terminal, this page and Telegram.</p>
+        <div class="choices" id="ctx-buttons"></div>
+        <p class="note" id="ctx-meter"></p>
+        <p class="note warn" id="ctx-env" hidden>Fixed by <code>SHAMSU_CHAT_MAX_CTX</code> on this computer.</p>
+      </section>
+
+      <section class="setting">
+        <h3>Detail</h3>
+        <p class="note">How much the terminal and Telegram show while Shamsu works.</p>
+        <div class="choices" id="verb-buttons"></div>
+      </section>
+
+      <section class="setting">
+        <h3>Telegram</h3>
+        <!-- In the order you do these the first time: token, project, who may
+             talk to it, then start it. -->
+        <p class="value" id="set-telegram">Loading</p>
+        <div class="row"><label class="visually-hidden" for="tg-token">Telegram bot token</label><input id="tg-token" type="password" placeholder="Bot token" autocomplete="off" spellcheck="false"><button id="tg-save" class="btn" type="button">Save</button></div>
+        <p class="note">Saved on this computer and never shown again. Paste a new one to replace it.</p>
+
+        <h4>Project</h4>
+        <p class="note">The bot works on one project at a time. Paired devices stay paired when you change it.</p>
+        <div class="row"><select id="tg-workspace" aria-label="Telegram project"></select><button id="tg-bind" class="btn" type="button">Use this project</button></div>
+
+        <h4>Paired devices</h4>
+        <ul id="tg-pairings" class="plain"></ul>
+        <div class="row"><button id="tg-pair" class="btn" type="button">Pair a device</button><span id="tg-code" class="mono" hidden></span></div>
+
+        <h4>Connection</h4>
+        <p class="value" id="tg-run">Loading</p>
+        <dl class="facts" id="tg-facts"></dl>
+        <p class="note danger" id="tg-webhook" hidden></p>
+        <div class="row"><button id="tg-start" class="btn" type="button">Start</button><button id="tg-stop" class="btn" type="button">Stop bot</button><button id="tg-test" class="btn" type="button">Test connection</button><button id="tg-fix" class="btn danger" type="button" hidden>Delete webhook</button></div>
+      </section>
+
+      <section class="setting">
+        <h3>Service</h3>
+        <dl class="facts"><dt>Shamsu</dt><dd id="worker-state">Loading</dd><dt>Waiting chats</dt><dd id="runtime-queue">Loading</dd><dt>Ollama</dt><dd id="ol-state">Loading</dd><dt>Graphics memory</dt><dd id="ol-loaded">Loading</dd></dl>
+        <div class="row"><button id="ol-unload" class="btn" type="button">Free graphics memory</button></div>
+        <h4>Running now</h4>
+        <ul id="lock-list" class="plain"></ul>
+        <div class="row"><button id="lock-clear" class="btn" type="button">Clear stuck runs</button></div>
+        <p class="note">Only runs whose program has closed are cleared. Active work is not touched.</p>
+      </section>
+
+      <section class="setting">
+        <details class="fold"><summary><svg class="chev" aria-hidden="true"><use href="#i-chev"/></svg>Tool names</summary><ul id="set-tools" class="tools"></ul></details>
+      </section>
+    </div>
+  </section>
+</div>
+<div id="toast" hidden><span id="toast-text" role="status" aria-live="polite"></span><button id="toast-close" class="icon-btn" type="button" aria-label="Dismiss"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
+<dialog id="project-dialog" aria-labelledby="project-dialog-title"><form id="project-form"><h2 id="project-dialog-title">Add a project</h2><p id="project-help">Paste the full path of a folder on this computer.</p><label for="project-path">Folder path</label><input id="project-path" name="path" autocomplete="off" spellcheck="false" required><label class="check-label" for="project-create" hidden><input id="project-create" type="checkbox">Create this folder if it does not exist</label><p id="project-error" class="field-error" role="alert"></p><div class="row"><button type="button" class="btn" id="project-cancel">Cancel</button><button type="submit" class="btn primary" id="project-submit">Add project</button></div></form></dialog>
+<dialog id="connect-dialog" aria-labelledby="connect-title"><form id="connect-form"><h2 id="connect-title">Connect to Shamsu</h2><p>This page needs an access token. It is in the link Shamsu printed when it started.</p><label for="access-token">Access token</label><input id="access-token" type="password" autocomplete="off" required><p id="connect-error" class="field-error" role="alert"></p><div class="row"><button class="btn primary" type="submit">Connect</button></div></form></dialog>
 <script src="./app.js"></script>
 </body>
 </html>

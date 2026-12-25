@@ -97,6 +97,22 @@ def test_generate_title_from_prompt_examples():
     assert len(generate_title_from_prompt("refactor " + "authentication " * 20)) <= 60
 
 
+def test_a_chat_can_be_named_in_the_users_own_words(tmp_path: Path):
+    manager = SessionManager(tmp_path)
+
+    def name(prompt: str) -> str:
+        logger = manager.create_session()
+        manager.maybe_auto_title(logger, prompt, own_words=True)
+        return logger.metadata.title
+
+    assert name("what does a.py do?\nmore") == "What does a.py do?"
+    long = name("please make the total on the cart page match the total on the receipt page")
+    assert long == "Please make the total on the cart page match the total on…"
+    assert len(name("https://example.com/" + "a" * 90)) == 60
+    assert "hunter2hunter2" not in name("log in with password: hunter2hunter2 and look around")
+    assert name("hey there").startswith("Untitled Session")
+
+
 def test_maybe_auto_title_renames_on_first_meaningful_prompt(tmp_path: Path):
     manager = SessionManager(tmp_path)
     logger = manager.create_session()

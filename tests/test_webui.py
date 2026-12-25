@@ -747,6 +747,45 @@ def test_a_prompt_sent_from_the_browser_runs_the_agent(chat_portal):
     assert any("pause menu" in item["content"] for item in messages)
 
 
+def test_a_new_chat_is_named_after_its_first_message(chat_portal):
+    """Every chat started here stayed "Untitled Session" for ever."""
+    portal, _session, _client, _store, runner = chat_portal
+    sessions = f"/api/workspaces/{_wsid(portal)}/sessions"
+    created = _post(portal, sessions, {"title": ""})[1]["session"]["session_id"]
+    named = _post(portal, sessions, {"title": "my own name"})[1]["session"]["session_id"]
+    for session_id in (created, named):
+        _post(portal, f"{sessions}/{session_id}/prompt", {"text": "what does the pause menu do?\n\nLong details."})
+
+    def titles():
+        return {item["session_id"]: item["title"] for item in _json(portal, sessions)["sessions"]}
+
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline and (runner.busy() or "Untitled" in titles()[created]):
+        time.sleep(0.05)
+    assert titles()[created] == "What does the pause menu do?"
+    assert titles()[named] == "my own name"
+
+
+def test_the_sidebar_is_told_which_chats_are_running(chat_portal):
+    portal, session_id, _client, store, _runner = chat_portal
+    assert _json(portal, "/api/approvals")["running"] == []
+
+    assert store.acquire_lease(portal.workspace, session_id, "cli")
+    store.raise_approval(workspace=portal.workspace, session_id=session_id)
+    payload = _json(portal, "/api/approvals")
+    assert payload["running"] == [{"workspace_id": _wsid(portal), "session_id": session_id}]
+    assert payload["approvals"][0]["workspace_id"] == _wsid(portal)
+
+
+def test_every_tool_has_plain_words_on_the_page():
+    """A new tool without them would show up as "Used some_tool_name"."""
+    from shamsu.agents.simple_chat import SIMPLE_TOOLS
+
+    source = Path("shamsu/webui/static/app.js").read_text(encoding="utf-8")
+    table = source[source.index("const STEP_WORDS") : source.index("function newTurn")]
+    assert [name for name in sorted(SIMPLE_TOOLS) if f"\n  {name}: [" not in table] == []
+
+
 def test_a_second_prompt_queues_and_is_visible(chat_portal):
     """Queue depth has to be visible, or waiting looks like hanging."""
     portal, session_id, _client, _store, runner = chat_portal

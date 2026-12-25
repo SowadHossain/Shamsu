@@ -276,6 +276,9 @@ class QueuedRunner:
 
         manager = SessionManager(workspace)
         logger = manager.resume_session(session_id)
+        # Named here, on the logger the turn itself writes through: a second
+        # copy of the metadata would be overwritten when the turn saves its own.
+        manager.maybe_auto_title(logger, item.text, own_words=True)
         stream = TurnStream(workspace, session_id)
         approve = self.broker.approval_func(
             workspace=workspace,

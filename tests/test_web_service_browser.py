@@ -111,8 +111,8 @@ def _send_first_task(page, url):
     page.get_by_label("Folder path", exact=True).fill("browser-project")
     page.get_by_label("Create this folder if it does not exist").check()
     page.get_by_role("button", name="Add project", exact=True).click()
-    page.get_by_role("button", name="New conversation", exact=True).first.click()
-    page.get_by_label("Task", exact=True).fill("Create verified.txt containing a note that the standalone worker finished.")
+    page.get_by_role("button", name="New chat", exact=True).click()
+    page.get_by_label("Message", exact=True).fill("Create verified.txt containing a note that the standalone worker finished.")
     page.get_by_role("button", name="Send", exact=True).click()
 
 
@@ -143,6 +143,11 @@ def test_browser_task_finishes_after_tab_closes_and_restores_history(standalone)
         assert page.locator(".msg.user").count() == 1
         assert page.locator(".msg.assistant").count() == 1
         assert page.locator("#composer").is_visible()
+        # Named from its first message, and what it did is said in plain words.
+        assert "Untitled" not in page.locator("body").inner_text()
+        assert page.locator("#thread-title").inner_text().startswith("Create")
+        page.locator(".steps > summary").click()
+        assert "Wrote verified.txt" in page.locator(".step-list").inner_text()
         assert not errors
         browser.close()
 
@@ -183,40 +188,111 @@ def test_the_stop_button_ends_the_run(standalone):
         _send_first_task(page, url)
         assert entered.wait(SLOW_START_SECONDS), page.locator("body").inner_text()
 
-        page.get_by_role("button", name="Stop this run", exact=True).click(timeout=20000)
+        page.get_by_role("button", name="Stop", exact=True).click(timeout=20000)
 
         page.get_by_text("stopped after", exact=False).first.wait_for(timeout=20000)
-        page.get_by_role("button", name="Stop this run", exact=True).wait_for(
+        page.get_by_role("button", name="Stop", exact=True).wait_for(
             state="hidden", timeout=20000
         )
         assert not (projects / "browser-project" / "verified.txt").exists()
         browser.close()
 
 
-def test_run_details_never_cover_the_send_button(standalone):
-    """It opens by itself for an approval, and at 1280px it sat on top of Send."""
+def test_a_permission_is_answered_in_the_chat_and_covers_nothing(standalone):
+    """It used to sit in a side panel, over Send at 1280px and most of a phone."""
+    from shamsu.control.store import ALLOW, DENY, ControlStore
+
+    url, projects, _, release, tmp_path = standalone
+    release.set()
+    store = ControlStore(tmp_path / "home" / "control.db")
+
+    def ask(command):
+        return store.raise_approval(
+            workspace=projects / "browser-project", session_id="another-chat",
+            action_type="run_command", description=f"Run command: {command}",
+            risk_level="medium", preview=command, timeout_seconds=120,
+        )
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        _send_first_task(page, url)
+        page.get_by_text("The task is complete.").wait_for(timeout=SLOW_START_SECONDS * 1000)
+
+        asked = ask("pytest tests/test_cart.py")
+        card = page.locator(".approval")
+        card.wait_for(timeout=20000)
+        text = card.inner_text()
+        assert "Allow this command?" in text and "Medium risk" in text
+        assert text.count("pytest tests/test_cart.py") == 1
+        assert "another chat in browser-project" in text
+        page.get_by_label("Message", exact=True).fill("a reply")
+        for width in (380, 759, 760, 1100, 1440, 1900):
+            page.set_viewport_size({"width": width, "height": 700})
+            seen = page.evaluate("""() => {
+              const top = (node) => { const b = node.getBoundingClientRect();
+                return node.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)); };
+              return {buttons: [...document.querySelectorAll('.approval .btn')].every(top), send: top(el('send')),
+                      overflow: document.documentElement.scrollWidth - innerWidth};
+            }""")
+            assert seen == {"buttons": True, "send": True, "overflow": 0}, width
+
+        page.get_by_role("button", name="Allow once", exact=True).click()
+        card.wait_for(state="detached", timeout=20000)
+        assert store.approval(asked).decision == ALLOW
+
+        asked = ask("npm install left-pad")
+        page.get_by_role("button", name="Deny", exact=True).click(timeout=20000)
+        card.wait_for(state="detached", timeout=20000)
+        assert store.approval(asked).decision == DENY
+        browser.close()
+
+
+def test_changes_are_coloured_and_model_text_is_never_markup(standalone):
     url, _, _, release, _ = standalone
     release.set()
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         page = browser.new_page()
         page.goto(url)
-        page.wait_for_function("typeof setInspector === 'function'")
-        page.wait_for_function(
-            "el('runtime-message').textContent === 'Ready to work independently'",
-            timeout=SLOW_START_SECONDS * 1000,
-        )
-        page.evaluate("setInspector(true)")
-        for width in (960, 1280, 1439, 1440, 1700):
-            for rail_hidden in (False, True):
-                page.set_viewport_size({"width": width, "height": 800})
-                seen = page.evaluate("""(hidden) => {
-                  el('app').classList.toggle('rail-hidden', hidden);
-                  const box = el('send').getBoundingClientRect();
-                  const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
-                  return {send: el('send').contains(top), main: el('main').getBoundingClientRect().width,
-                          details: el('run-inspector').getBoundingClientRect().width};
-                }""", rail_hidden)
-                assert seen["send"], (width, rail_hidden, seen)
-                assert seen["main"] > 400 and seen["details"] > 200, (width, rail_hidden, seen)
+        page.wait_for_function("typeof stepRow === 'function'")
+        seen = page.evaluate("""() => {
+          const evil = '<img src=x onerror="window.hit=1">';
+          const diff = ['--- a (before)', '+++ a (after)', '@@ -40,3 +40,3 @@', ' keep',
+                        '-    return subtotal - discount - discount', '+    return subtotal - discount', '+' + evil].join('\\n');
+          const row = stepRow({tool:'patch_file', target:evil, state:'done', diff});
+          const body = document.createElement('div');
+          renderMarkdown(body, '1. one\\n2. ' + evil + '\\n\\n```\\n' + evil + '\\n```');
+          document.body.append(row, body);
+          return {add:[...row.querySelectorAll('.add')].map(n => n.textContent), del:row.querySelector('.del').textContent,
+                  side:row.querySelector('.step-side').textContent, images:document.images.length,
+                  items:body.querySelectorAll('ol li').length, same:row.querySelector('.same .num').textContent};
+        }""")
+        assert seen["same"] == "40" and seen["side"] == "+2 -1"
+        assert seen["del"] == "41-     return subtotal - discount - discount"
+        assert seen["add"][0] == "41+     return subtotal - discount"
+        assert seen["items"] == 2
+        page.wait_for_timeout(200)
+        assert seen["images"] == 0 and page.evaluate("window.hit") is None
+        browser.close()
+
+
+def test_the_chosen_look_is_kept(standalone):
+    url, _, _, release, _ = standalone
+    release.set()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page(color_scheme="dark")
+        background = "getComputedStyle(document.body).backgroundColor"
+        page.goto(url)
+        page.get_by_role("button", name="Settings", exact=True).click()
+        dark = page.evaluate(background)
+        page.get_by_role("button", name="Light", exact=True).click()
+        light = page.evaluate(background)
+        assert light != dark
+        page.reload()
+        assert page.evaluate(background) == light
+        page.get_by_role("button", name="Settings", exact=True).click()
+        page.get_by_role("button", name="Same as computer", exact=True).click()
+        assert page.evaluate(background) == dark
         browser.close()

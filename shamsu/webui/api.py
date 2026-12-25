@@ -542,12 +542,23 @@ def approvals_payload(store: Any, workspace: Path | None = None, session_id: str
 
     Install-wide because the point of answering from anywhere is that you do
     not have to already be looking at the right project to be asked.
+
+    `running` rides along so the sidebar can mark every busy chat from the one
+    request it already makes every two seconds.
     """
+    from shamsu.control.store import MACHINE_LEASE_KEY
+
     return {
+        "running": [
+            {"workspace_id": workspace_id(lease.workspace), "session_id": lease.session_id}
+            for lease in store.active_leases()
+            if lease.workspace != MACHINE_LEASE_KEY
+        ],
         "approvals": [
             {
                 "approval_id": item.approval_id,
                 "workspace": item.workspace,
+                "workspace_id": workspace_id(item.workspace),
                 "session_id": item.session_id,
                 "action_type": item.action_type,
                 "description": item.description,
@@ -579,12 +590,12 @@ def health_payload(workspace: Path | None) -> dict[str, Any]:
 #: not sent to the model - the same split the REPL makes, so the two surfaces
 #: mean the same thing by the same word.
 WEB_COMMANDS: tuple[dict[str, str], ...] = (
-    {"name": "/new", "args": "[title]", "help": "Start a new thread here"},
-    {"name": "/settings", "args": "", "help": "Model, context, Telegram, Ollama, locks"},
-    {"name": "/workspace", "args": "<path>", "help": "Add a workspace by path"},
-    {"name": "/threads", "args": "", "help": "Focus the thread filter"},
-    {"name": "/queue", "args": "", "help": "Show what is waiting on this thread"},
-    {"name": "/approvals", "args": "", "help": "Jump to anything awaiting approval"},
+    {"name": "/new", "args": "[title]", "help": "Start a new chat in this project"},
+    {"name": "/settings", "args": "", "help": "Model, chat memory, look, Telegram and service"},
+    {"name": "/workspace", "args": "<path>", "help": "Add a project folder"},
+    {"name": "/threads", "args": "", "help": "Search your chats"},
+    {"name": "/queue", "args": "", "help": "Show what is waiting in this chat"},
+    {"name": "/approvals", "args": "", "help": "Check for anything that needs your permission"},
     {"name": "/help", "args": "", "help": "List these commands"},
 )
 

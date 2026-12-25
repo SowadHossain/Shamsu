@@ -316,7 +316,7 @@ def _build_handler(portal: WebPortal):
             if path in ("/", "/index.html"):
                 self._serve_static("app.html", "text/html; charset=utf-8")
                 return
-            if path in ("/app.css", "/app.js", "/tokens.css", "/base.css"):
+            if path in ("/app.css", "/app.js", "/tokens.css", "/theme.js"):
                 self._serve_static(
                     path.lstrip("/"),
                     "text/css; charset=utf-8"

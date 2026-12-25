@@ -372,15 +372,23 @@ class SessionManager:
         head clause can be extracted."""
         return generate_title_from_prompt(prompt)
 
-    def maybe_auto_title(self, logger: "SessionLogger", prompt: str) -> None:
+    def maybe_auto_title(
+        self, logger: "SessionLogger", prompt: str, *, own_words: bool = False
+    ) -> None:
         """Auto-name a still-placeholder session from its first meaningful
-        prompt. Runs at most once and never overrides a manual/explicit title."""
+        prompt. Runs at most once and never overrides a manual/explicit title.
+
+        `own_words` keeps the start of the prompt as it was typed. The keyword
+        title fits a terminal prompt; in a list of chats "what does a.py do?"
+        became "A.py Do"."""
         metadata = logger.metadata
         if metadata.auto_titled or not _is_placeholder_title(metadata.title):
             return
         candidate = generate_title_from_prompt(prompt)
         if candidate == DEFAULT_TITLE:
             return
+        if own_words:
+            candidate = _own_words_title(prompt)
         unique = self.unique_title(candidate, exclude_session_id=metadata.session_id)
         metadata.title = unique
         metadata.auto_titled = True
@@ -1369,6 +1377,15 @@ def _default_state() -> dict[str, Any]:
         "last_assistant_summary": "",
         "updated_at": "",
     }
+
+
+def _own_words_title(prompt: str, limit: int = 60) -> str:
+    """The first line of a prompt, cut at a word, with any secret removed."""
+    line = " ".join(redact(prompt).strip().splitlines()[0].split())
+    if len(line) > limit:
+        head = line[: limit - 1]
+        line = (head.rsplit(" ", 1)[0] if " " in head else head) + "…"
+    return line[:1].upper() + line[1:]
 
 
 def _is_placeholder_title(title: str) -> bool:

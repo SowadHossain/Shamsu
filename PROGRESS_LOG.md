@@ -4,6 +4,24 @@ One entry per completed task, newest at the top. Raw model/test output lives in
 `logs/test-runs/<date>-<task>.log`. Since 2026-12-25 that folder is kept locally
 and not published; older logs are in git history at `cead4b7`.
 
+### 2026-12-25 - New web page, part 1: layout, chat, permissions, light mode
+Files edited: `shamsu/webui/static/{app.html,app.css,app.js,tokens.css}`, `theme.js` (new),
+`base.css` (removed), `shamsu/webui/{api,server}.py`, `shamsu/control/runner.py`,
+`shamsu/session/manager.py`, `tests/test_web_service_browser.py`, `tests/test_webui.py`,
+`tests/test_session_memory.py`
+What changed: the web page has a new layout. A permission is asked above the message box
+instead of in a side panel. Steps are in plain words, with the loop's own notes folded
+under "Technical log". Changes are coloured, chats are named after the first message, the
+sidebar shows which chats are working, waiting or finished, and there is a light mode.
+Starting a new chat saves nothing until a message is sent. "Always allow" is not offered:
+the existing safety rules never let commands, deletes or searches be remembered.
+Not done yet: Changes, undo, commit, Files, Terminal, Preview, Models, Compare, Memory
+and the terminal redesign. Not tried with a real model.
+Tests: full suite of 4668 on Windows, 4666 passed, 2 skipped. Chat naming, one hidden
+checkbox and the error wording changed after that run; the 181 web and session tests
+were rerun on the final code and all passed. 7 new tests, 3 of them in a real browser
+| Log: logs/test-runs/2026-12-25-web-redesign-1.log
+
 ### 2026-12-25 - Tests, lint and CI made honest
 Files edited: `tests/conftest.py` and 14 test files, `pyproject.toml`,
 `.github/workflows/ci.yml`, small lint fixes in 8 `shamsu/` files,
