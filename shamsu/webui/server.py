@@ -25,7 +25,8 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from shamsu.runtime import workspaces as registry
-from shamsu.webui import api, changes, files, sse, terminal
+from shamsu.runtime.hardware import model_memory
+from shamsu.webui import api, changes, compare, files, notes, sse, terminal
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -112,6 +113,7 @@ class WebPortal:
         self._runner = runner
         self._runner_lock = threading.Lock()
         self.terminal = terminal.Terminal()
+        self.compare = compare.Compare()
         if self.workspace is not None:
             registry.remember_workspace(self.workspace)
 
@@ -141,6 +143,7 @@ class WebPortal:
         if thread is not None:
             thread.join(timeout=5)
         self.terminal.stop_all()
+        self.compare.close()
 
     @property
     def port(self) -> int:
@@ -204,29 +207,49 @@ class WebPortal:
             known.insert(0, self.workspace)
         return known
 
-    def start_model_download(self) -> dict[str, Any]:
-        """Download the configured model without blocking an HTTP request."""
-        from shamsu.runtime.models import model_for_role
+    def start_model_download(self, chosen: str = "") -> dict[str, Any]:
+        """Download a model without blocking an HTTP request.
 
+        The configured one, or one from Shamsu's own list. Not any name a page
+        sends: that would be a way to fill the disk with anything.
+        """
+        from shamsu.runtime.models import is_allowed_model, model_for_role
+
+        model = model_for_role("agent-chat")
+        if chosen and chosen != model:
+            if not is_allowed_model(chosen):
+                raise ValueError("Shamsu does not know that model. Download it with Ollama, and it shows up here.")
+            model = chosen
         with self._download_lock:
             if self._download["status"] == "downloading":
+                if self._download["model"] != model:
+                    raise ValueError(f"Wait until {self._download['model']} is downloaded.")
                 return dict(self._download)
-            model = model_for_role("agent-chat")
-            self._download = {"status": "downloading", "model": model, "error": ""}
+            self._download = {"status": "downloading", "model": model, "error": "", "percent": 0}
 
         def pull() -> None:
             import httpx
             from shamsu.llm.manager import OLLAMA_BASE_URL
 
             try:
-                with httpx.Client(timeout=3600, trust_env=False) as client:
-                    response = client.post(
-                        f"{OLLAMA_BASE_URL}/api/pull", json={"name": model, "stream": False},
-                    )
-                    response.raise_for_status()
-                    error = response.json().get("error")
-                    if error:
-                        raise RuntimeError(error)
+                parts: dict[str, tuple[int, int]] = {}
+                finished = False
+                with httpx.Client(timeout=httpx.Timeout(10, read=600), trust_env=False) as client:
+                    with client.stream("POST", f"{OLLAMA_BASE_URL}/api/pull", json={"name": model}) as response:
+                        if response.status_code != 200:
+                            raise RuntimeError(compare.error_text(response.read()) or f"Ollama answered {response.status_code}")
+                        for line in response.iter_lines():
+                            step = json.loads(line) if line.strip() else {}
+                            if step.get("error"):
+                                raise RuntimeError(str(step["error"]))
+                            finished = step.get("status") == "success"
+                            if step.get("total"):
+                                parts[str(step.get("digest"))] = (int(step.get("completed") or 0), int(step["total"]))
+                                done, total = (sum(column) for column in zip(*parts.values()))
+                                # 99 until Ollama has checked what it downloaded.
+                                self._download["percent"] = min(99, done * 100 // total)
+                if not finished:
+                    raise RuntimeError("The download stopped before it was complete. Try again to carry on.")
                 status, error = "ready", ""
             except Exception as exc:
                 status, error = "failed", str(exc)[:400]
@@ -320,7 +343,7 @@ def _build_handler(portal: WebPortal):
             if path in ("/", "/index.html"):
                 self._serve_static("app.html", "text/html; charset=utf-8")
                 return
-            if path in ("/app.css", "/app.js", "/panel.js", "/tokens.css", "/theme.js"):
+            if path in ("/app.css", "/app.js", "/panel.js", "/views.js", "/tokens.css", "/theme.js"):
                 self._serve_static(
                     path.lstrip("/"),
                     "text/css; charset=utf-8"
@@ -433,7 +456,21 @@ def _build_handler(portal: WebPortal):
                 return
 
             if parts == ["runtime", "model"]:
-                self._json(portal.start_model_download(), status=202)
+                self._json(portal.start_model_download(str(body.get("model") or "")), status=202)
+                return
+
+            if parts == ["compare"]:
+                models = body.get("models")
+                if not isinstance(models, list) or not all(isinstance(name, str) for name in models):
+                    raise ValueError("models must be a list of names")
+                self._json(portal.compare.start(portal.runner.store, str(body.get("question") or ""), models), status=202)
+                return
+            if parts == ["compare", "pick"]:
+                self._json(portal.compare.pick(str(body.get("choice") or "")))
+                return
+            if parts == ["compare", "stop"]:
+                portal.compare.stop()
+                self._json(portal.compare.view())
                 return
 
             if parts == ["telegram"]:
@@ -546,6 +583,12 @@ def _build_handler(portal: WebPortal):
             # on either.
             if parts == ["models"]:
                 self._json(api.models_payload(portal.workspace))
+                return
+            if parts == ["graphics"]:
+                self._json({"computer": model_memory()})
+                return
+            if parts == ["compare"]:
+                self._json(portal.compare.view())
                 return
             if parts == ["locks"]:
                 self._json(api.locks_payload(portal.runner.store))
@@ -668,7 +711,7 @@ def _build_handler(portal: WebPortal):
 
 
 def _panel_view(portal: WebPortal, workspace: Path, parts: list[str], query: dict) -> dict | None:
-    """What the side panel shows for one project: changes, files, terminal, preview."""
+    """What the page shows about one project, apart from its chats."""
 
     def asked(name: str) -> str:
         return (query.get(name) or [""])[0]
@@ -679,6 +722,12 @@ def _panel_view(portal: WebPortal, workspace: Path, parts: list[str], query: dic
         return files.list_folder(workspace, asked("path"))
     if parts == ["file"]:
         return files.read_file(workspace, asked("path"))
+    if parts == ["files", "find"]:
+        return files.find_files(workspace, asked("q"))
+    if parts == ["next"]:
+        return api.next_payload(portal.runner.store, workspace)
+    if parts == ["memory"]:
+        return notes.notes_payload(workspace)
     if parts == ["terminal"]:
         return portal.terminal.listing(workspace)
     if parts == ["preview"]:
@@ -695,6 +744,12 @@ def _panel_action(portal: WebPortal, workspace: Path, parts: list[str], body: di
         )
     if parts == ["terminal", "stop"]:
         return {"stopped": portal.terminal.stop(workspace, str(body.get("id") or ""))}
+    if parts == ["memory"]:
+        return notes.add_note(
+            workspace, str(body.get("text") or ""), str(body.get("title") or ""), str(body.get("type") or "convention"),
+        )
+    if parts == ["memory", "forget"]:
+        return notes.forget_note(workspace, str(body.get("id") or ""))
     if parts not in (["changes", "undo"], ["changes", "redo"], ["changes", "keep"], ["changes", "commit"]):
         return None
     # Taking files away from under a running turn would make it work from what

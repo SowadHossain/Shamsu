@@ -102,6 +102,39 @@ def sessions_payload(workspace: Path) -> dict[str, Any]:
     }
 
 
+#: A failure older than this is history, not the next thing to do.
+FAILURE_HOURS = 24
+
+
+def next_payload(store: Any, workspace: Path) -> dict[str, Any]:
+    """What this project was in the middle of, for the empty new-chat page.
+
+    Only facts: a test that failed and has not passed since, and the last chat.
+    """
+    from shamsu.diagnostics.setup import DiagnosticsWorkspace
+
+    failed = None
+    packet = DiagnosticsWorkspace(workspace).last_packet() or {}
+    age = datetime.now(timezone.utc).timestamp() - (_epoch(str(packet.get("created_at") or "")) or 0)
+    if packet and not packet.get("fixed") and age < FAILURE_HOURS * 3600:
+        test = next((item for item in packet.get("root_diagnostics") or []
+                     if item.get("category") == "test_failure" and item.get("symbol")), None)
+        if test:
+            failed = {
+                "test": redact(str(test["symbol"])), "file": redact(str(test.get("file") or "")),
+                "command": redact(str(packet.get("command") or "")), "at": packet["created_at"],
+            }
+    sessions = [item for item in SessionManager(Path(workspace).resolve()).list_sessions()
+                if item.message_count or item.last_user_prompt]
+    waiting = {item.session_id for item in store.pending_approvals(workspace)}
+    last = next((item for item in sessions if item.session_id in waiting), sessions[0] if sessions else None)
+    return {"failed": failed, "chat": None if last is None else {
+        "session_id": last.session_id, "title": last.title,
+        "last_user_prompt": redact(last.last_user_prompt or ""),
+        "updated_at": last.updated_at, "waiting": last.session_id in waiting,
+    }}
+
+
 def session_exists(workspace: Path, session_id: str) -> bool:
     """Whether this workspace really has that thread.
 
@@ -593,7 +626,10 @@ WEB_COMMANDS: tuple[dict[str, str], ...] = (
     {"name": "/new", "args": "[title]", "help": "Start a new chat in this project"},
     {"name": "/settings", "args": "", "help": "Model, chat memory, look, Telegram and service"},
     {"name": "/workspace", "args": "<path>", "help": "Add a project folder"},
-    {"name": "/threads", "args": "", "help": "Search your chats"},
+    {"name": "/threads", "args": "", "help": "Search chats, files and commands"},
+    {"name": "/models", "args": "", "help": "See which models fit this computer"},
+    {"name": "/compare", "args": "", "help": "Ask two models the same question"},
+    {"name": "/memory", "args": "", "help": "See what Shamsu remembers about this project"},
     {"name": "/queue", "args": "", "help": "Show what is waiting in this chat"},
     {"name": "/approvals", "args": "", "help": "Check for anything that needs your permission"},
     {"name": "/help", "args": "", "help": "List these commands"},
@@ -670,11 +706,13 @@ def models_payload(workspace: Path | None = None) -> dict[str, Any]:
     Kept off `/api/settings` because every field costs a request to Ollama and
     a settings drawer must not wait on a model server to draw itself.
     """
+    from shamsu.runtime.hardware import model_memory
     from shamsu.runtime.models import (
         allowed_model_names,
         is_allowed_model,
         model_is_reasoning,
         model_source,
+        model_spec,
         model_supports_native_tools,
     )
     from shamsu.runtime.ollama import (
@@ -682,11 +720,14 @@ def models_payload(workspace: Path | None = None) -> dict[str, Any]:
         is_ollama_running,
         list_available_models,
         list_loaded_models,
+        model_sizes,
     )
 
     running = is_ollama_running()
     available = list_available_models() if running else []
     loaded = list_loaded_models() if running else []
+    sizes = model_sizes() if running else {}
+    memory = model_memory()
     try:
         source, effective = model_source("agent-chat")
     except Exception:  # noqa: BLE001
@@ -698,6 +739,7 @@ def models_payload(workspace: Path | None = None) -> dict[str, Any]:
     # with nothing behind it. It is marked, not blocked.
     names = sorted(set(available) | set(allowed_model_names()) | ({effective} if effective else set()))
     return {
+        "computer": memory,
         "server_running": running,
         "base_url": OLLAMA_BASE_URL,
         "effective": effective,
@@ -713,10 +755,32 @@ def models_payload(workspace: Path | None = None) -> dict[str, Any]:
                 "reasoning": model_is_reasoning(name),
                 "native_tools": model_supports_native_tools(name),
                 "loaded": name in loaded,
+                **_model_fit(model_spec(name), *sizes.get(name, (0, 0)), memory),
             }
             for name in names
         ],
     }
+
+
+#: What a model needs on top of its own size: room for the chat it is reading.
+#: Measured on an 8 GB card, 2026-08: a 5.1 GB model held 6.2 GB with 16k of chat.
+CHAT_ROOM_BYTES = 1024**3
+#: Beyond this much of the card, anything else using it can push the model out.
+SNUG = 0.85
+
+
+def _model_fit(spec: Any, disk: int, in_memory: int, computer: dict[str, Any] | None) -> dict[str, Any]:
+    """How much memory a model needs, and whether this computer has it.
+
+    A model that is loaded is measured. Any other is worked out from its size.
+    """
+    size = disk or int((spec.download_gb if spec else 0) * 1e9)
+    needs = in_memory or (size + CHAT_ROOM_BYTES if size else 0)
+    fit = ""
+    if needs and computer:
+        share = needs / computer["total"]
+        fit = "good" if share <= SNUG else "tight" if share <= 1 else "none"
+    return {"about": spec.about if spec else "", "size": size, "needs": needs, "fit": fit}
 
 
 def unload_our_models() -> list[str]:

@@ -68,6 +68,29 @@ class DiagnosticsWorkspace:
             return None
         return self._read_json(self._last_packet_path())
 
+    def note_success(self, command: str) -> None:
+        """Mark the kept failure as fixed when *command* passing proves it is."""
+        packet = self.last_packet()
+        if packet and not packet.get("fixed") and _proves_fixed(command, packet):
+            self._write_json(self._last_packet_path(), {**packet, "fixed": True})
+
+
+def _proves_fixed(command: str, packet: dict[str, Any]) -> bool:
+    """The same command, the same test, or the whole suite. Another test proves nothing."""
+    if command.strip() == str(packet.get("command") or "").strip():
+        return True
+    words = command.split()
+    tool = str(packet.get("tool") or "")
+    if not tool or tool not in words:
+        return False
+    named = [word for word in words[words.index(tool) + 1:] if not word.startswith("-")]
+    wanted = {*(packet.get("target_files") or []), *(packet.get("target_symbols") or [])}
+    # A test named on its own says nothing about the others in its file, so
+    # every failing file or test has to be mentioned.
+    return not named or bool(wanted) and all(
+        any(str(item) in word.replace("\\", "/") for word in named) for item in packet.get("target_files") or wanted
+    ) and "::" not in command and "-k" not in words
+
 
 def setup(workspace: Path) -> dict[str, Any]:
     """Best-effort local install of optional helpers. Drain3 is pure-Python

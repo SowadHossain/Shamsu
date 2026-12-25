@@ -32,16 +32,24 @@
   <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.500 6h6l2 2h9v11h-17z"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M9 7 4 12l5 5M4 12h16"/></symbol>
   <symbol id="i-diff" viewBox="0 0 24 24"><path d="M12 5v8M8 9h8M8 18h8"/></symbol>
+  <symbol id="i-chip" viewBox="0 0 24 24"><path d="M7 7h10v10H7zM10 4v3M14 4v3M10 17v3M14 17v3M4 10h3M4 14h3M17 10h3M17 14h3"/></symbol>
+  <symbol id="i-columns" viewBox="0 0 24 24"><path d="M4 5h6v14H4zM14 5h6v14h-6z"/></symbol>
   <symbol id="i-book" viewBox="0 0 24 24"><path d="M6 4h12v16l-6-4-6 4z"/></symbol>
 </svg>
 <div id="app">
 <aside id="sidebar" aria-label="Projects and chats">
   <header class="brand"><span>Shamsu</span><button id="new-thread" class="icon-btn" type="button" title="New chat" aria-label="New chat" hidden><svg aria-hidden="true"><use href="#i-edit"/></svg></button></header>
-  <div class="search"><svg aria-hidden="true"><use href="#i-search"/></svg><label class="visually-hidden" for="filter">Search chats</label><input id="filter" type="search" placeholder="Search chats" autocomplete="off" spellcheck="false"><kbd>Ctrl K</kbd></div>
+  <button id="open-search" class="search" type="button"><svg aria-hidden="true"><use href="#i-search"/></svg>Search<kbd aria-hidden="true">Ctrl K</kbd></button>
   <div class="rail-title"><h2>Projects</h2><button id="add-workspace" class="icon-btn" type="button" title="Add a project" aria-label="Add a project" disabled><svg aria-hidden="true"><use href="#i-plus"/></svg></button></div>
   <nav id="tree" aria-label="Chats"><p class="ws-empty">Loading projects</p></nav>
+  <button class="foot-link" type="button" data-view="models"><svg aria-hidden="true"><use href="#i-chip"/></svg>Models</button>
+  <button class="foot-link" type="button" data-view="compare"><svg aria-hidden="true"><use href="#i-columns"/></svg>Compare</button>
+  <button class="foot-link" type="button" data-view="memory"><svg aria-hidden="true"><use href="#i-book"/></svg>Memory</button>
   <button id="open-settings" class="foot-link" type="button"><svg aria-hidden="true"><use href="#i-gear"/></svg>Settings</button>
-  <p class="service"><span id="service-state" role="status">Connecting</span></p>
+  <div class="service">
+    <div id="graphics" hidden><p><span id="graphics-label">Graphics memory</span><span id="graphics-used" class="when"></span></p><span class="meter" aria-hidden="true"><i id="graphics-bar"></i></span></div>
+    <span id="service-state" role="status">Connecting</span>
+  </div>
 </aside>
 <div id="rail-scrim" aria-hidden="true"></div>
 <main id="main" class="home">
@@ -72,12 +80,24 @@
       </form>
     </div>
   </div>
+  <div id="next" hidden></div>
   <div id="starters">
     <button class="starter" type="button" data-prompt="Find and fix a bug in this project, then run the relevant tests."><svg aria-hidden="true"><use href="#i-warn"/></svg>Find and fix a bug</button>
     <button class="starter" type="button" data-prompt="Help me build a feature in this project. First inspect the existing structure."><svg aria-hidden="true"><use href="#i-edit"/></svg>Build a feature</button>
     <button class="starter" type="button" data-prompt="Review this project for correctness and explain the highest priority issues. Do not modify files."><svg aria-hidden="true"><use href="#i-search"/></svg>Review the code without changing it</button>
   </div>
 </main>
+<section id="view" aria-labelledby="view-title" hidden>
+  <header class="view-head">
+    <button id="view-menu" class="icon-btn" type="button" title="Show or hide chats" aria-label="Show or hide chats" aria-controls="sidebar"><svg aria-hidden="true"><use href="#i-menu"/></svg></button>
+    <h1 id="view-title" tabindex="-1"></h1><span id="view-sub"></span>
+    <span class="spacer"></span>
+    <span id="view-side"></span>
+    <button id="view-action" class="btn" type="button" hidden></button>
+  </header>
+  <div id="view-alert" role="status" hidden><span>Shamsu needs your permission.</span><button id="view-alert-open" class="btn small" type="button">Open chat</button></div>
+  <div class="view-scroll"><div id="view-body"></div></div>
+</section>
 <aside id="panel" aria-label="Project panel" hidden>
   <div class="tabs">
     <button id="panel-back" class="icon-btn" type="button" title="Back to chat" aria-label="Back to chat"><svg aria-hidden="true"><use href="#i-back"/></svg></button>
@@ -186,9 +206,14 @@
   </section>
 </div>
 <div id="toast" hidden><span id="toast-text" role="status" aria-live="polite"></span><button id="toast-action" class="btn small" type="button" hidden></button><button id="toast-close" class="icon-btn" type="button" aria-label="Dismiss"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
+<dialog id="search-dialog" aria-label="Search">
+  <input id="search-box" type="text" role="combobox" aria-expanded="true" aria-controls="search-results" aria-label="Search chats, files and commands" placeholder="Search chats, files and commands" autocomplete="off" spellcheck="false">
+  <div id="search-results" role="listbox" aria-label="Results"></div>
+</dialog>
 <dialog id="project-dialog" aria-labelledby="project-dialog-title"><form id="project-form"><h2 id="project-dialog-title">Add a project</h2><p id="project-help">Paste the full path of a folder on this computer.</p><label for="project-path">Folder path</label><input id="project-path" name="path" autocomplete="off" spellcheck="false" required><label class="check-label" for="project-create" hidden><input id="project-create" type="checkbox">Create this folder if it does not exist</label><p id="project-error" class="field-error" role="alert"></p><div class="row"><button type="button" class="btn" id="project-cancel">Cancel</button><button type="submit" class="btn primary" id="project-submit">Add project</button></div></form></dialog>
 <dialog id="connect-dialog" aria-labelledby="connect-title"><form id="connect-form"><h2 id="connect-title">Connect to Shamsu</h2><p>This page needs an access token. It is in the link Shamsu printed when it started.</p><label for="access-token">Access token</label><input id="access-token" type="password" autocomplete="off" required><p id="connect-error" class="field-error" role="alert"></p><div class="row"><button class="btn primary" type="submit">Connect</button></div></form></dialog>
 <script src="./panel.js"></script>
+<script src="./views.js"></script>
 <script src="./app.js"></script>
 </body>
 </html>

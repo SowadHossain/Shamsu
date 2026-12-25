@@ -4,6 +4,24 @@ One entry per completed task, newest at the top. Raw model/test output lives in
 `logs/test-runs/<date>-<task>.log`. Since 2026-12-25 that folder is kept locally
 and not published; older logs are in git history at `cead4b7`.
 
+### 2026-12-26 - New web page, part 3: models, compare, memory, search, suggestions
+Files edited: `shamsu/webui/{compare,notes}.py`, `shamsu/runtime/hardware.py` and
+`shamsu/webui/static/views.js` (new), `shamsu/webui/{api,files,server}.py`,
+`shamsu/webui/static/{app.html,app.css,app.js,panel.js}`, `shamsu/runtime/{models,ollama}.py`,
+`shamsu/diagnostics/setup.py`, `shamsu/tools/executor.py`, `README.md`,
+`tests/test_web_views.py` (new)
+What changed: Models shows how much memory each model needs next to what this computer has,
+and downloads or switches with one button. Compare asks two models the same question, one
+after the other, and hides their names until one is picked. Memory lists what Shamsu noted
+about a project; a note can be added, forgotten and put back. Ctrl+K searches chats in every
+project, files and commands. An empty chat suggests the last failing test, uncommitted
+changes and the last chat. The sidebar shows graphics memory in use.
+Known limits: only NVIDIA cards are read; any other computer is measured by its ordinary
+memory, and the page says so. What a model needs is worked out from its size until it is
+loaded. Not tried with a real model or a real download.
+Tests: full suite of 4753 on Windows, 4751 passed, 2 skipped. 41 new, 7 of them in a real
+browser | Log: logs/test-runs/2026-12-26-web-views.log
+
 ### 2026-12-26 - New web page, part 2: changes, undo, commit, files, terminal, preview
 Files edited: `shamsu/webui/{changes,files,terminal}.py` and `static/panel.js` (new),
 `shamsu/webui/server.py`, `shamsu/webui/static/{app.html,app.css,app.js,tokens.css}`,

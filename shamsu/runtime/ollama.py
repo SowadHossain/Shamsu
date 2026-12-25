@@ -169,6 +169,25 @@ def list_available_models(base_url: str = OLLAMA_BASE_URL) -> list[str]:
     return sorted(set(names))
 
 
+def model_sizes(base_url: str = OLLAMA_BASE_URL) -> dict[str, tuple[int, int]]:
+    """``{name: (bytes on disk, bytes in memory now)}`` for every pulled model."""
+    sizes: dict[str, tuple[int, int]] = {}
+    for place, path in enumerate(("tags", "ps")):
+        try:
+            with urllib.request.urlopen(
+                f"{base_url.rstrip('/')}/api/{path}", timeout=HEALTH_TIMEOUT_SECONDS
+            ) as response:
+                entries = json.loads(response.read().decode("utf-8")).get("models") or []
+        except (OSError, urllib.error.URLError, json.JSONDecodeError):
+            continue
+        for entry in entries:
+            name, size = str(entry.get("name") or entry.get("model") or ""), int(entry.get("size") or 0)
+            disk, memory = sizes.get(name, (0, 0))
+            if name:
+                sizes[name] = (disk, size) if place else (size, memory)
+    return sizes
+
+
 def unload_model(model: str, base_url: str = OLLAMA_BASE_URL) -> bool:
     """Evict a model from RAM immediately by asking Ollama for ``keep_alive=0``."""
     data = json.dumps({"model": model, "keep_alive": 0}).encode("utf-8")

@@ -230,7 +230,6 @@ function renderThreads(body, sessions, workspace) {
     });
     body.append(more);
   }
-  applyFilter();
   paintDots();
 }
 
@@ -243,7 +242,6 @@ function threadButton(session, workspace) {
     make("span", "when", relativeTime(session.updated_at)),
   );
   button.dataset.sessionId = session.session_id;
-  button.dataset.search = `${title} ${session.last_user_prompt} ${workspace.name}`.toLowerCase();
   button.title = session.last_user_prompt || title;
   button.setAttribute("aria-current", String(session.session_id === state.session?.session_id));
   button.addEventListener("click", () => openSession(session, workspace));
@@ -286,31 +284,6 @@ function relativeTime(stamp) {
   return new Date(then).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-function onFilter() {
-  // A search has to cover the projects that were never opened, too.
-  if (el("filter").value.trim()) {
-    for (const workspace of state.workspaces) {
-      const body = document.querySelector(`.group[data-workspace-id="${workspace.id}"] .group-body`);
-      if (body && !body.dataset.loaded) loadGroup(workspace, body);
-    }
-  }
-  applyFilter();
-}
-
-function applyFilter() {
-  const needle = el("filter").value.trim().toLowerCase();
-  const remembered = openGroups();
-  for (const group of document.querySelectorAll(".group")) {
-    let visible = 0;
-    for (const button of group.querySelectorAll(".thread")) {
-      button.hidden = Boolean(needle) && !button.dataset.search.includes(needle);
-      if (!button.hidden) visible += 1;
-    }
-    group.hidden = Boolean(needle) && visible === 0;
-    setGroupOpen(group, needle ? visible > 0 : remembered.has(group.dataset.workspaceId));
-  }
-}
-
 /* --- a new chat --------------------------------------------------------- *
  *
  * Only the empty page. The chat itself is created by the first message, so
@@ -334,6 +307,7 @@ async function openWorkspace(workspace) {
 }
 
 function selectWorkspace(workspace, updateHistory = true) {
+  closeView();
   beginSelection();
   el("main").classList.remove("no-project");
   state.workspace = workspace;
@@ -349,6 +323,7 @@ function selectWorkspace(workspace, updateHistory = true) {
   autoGrow();
   updateButtons();
   panelProject();
+  loadNext();
   if (updateHistory) rememberLocation(workspace.id, "");
 }
 
@@ -378,13 +353,14 @@ function showHead(title, workspace) {
 
 function markCurrent() {
   for (const button of document.querySelectorAll(".thread")) {
-    button.setAttribute("aria-current", String(button.dataset.sessionId === state.session?.session_id));
+    button.setAttribute("aria-current", String(!view.name && button.dataset.sessionId === state.session?.session_id));
   }
 }
 
 /* --- opening a chat ----------------------------------------------------- */
 
 async function openSession(session, workspace, updateHistory = true) {
+  closeView();
   const epoch = beginSelection();
   state.session = session;
   state.workspace = workspace;
@@ -444,6 +420,7 @@ function renderMessages(messages) {
   setHome(!messages.length);
   if (!messages.length) {
     pane.append(welcome(`What should we do in ${state.workspace.name}?`));
+    loadNext();
     return;
   }
   for (const message of messages) {
@@ -917,6 +894,8 @@ function notice(message, bad, action) {
 
 function autoGrow() {
   const box = el("prompt");
+  // Behind the panel or another view it has no height to measure.
+  if (!box.offsetParent) return;
   box.style.height = "auto";
   box.style.height = `${box.scrollHeight}px`;
 }
@@ -981,9 +960,17 @@ function noteRunning(running) {
     state.finishedChats.add(id);
     reloadGroup(workspaceId);
   }
+  if (now.size || state.runningChats.size) graphicsSoon();
   state.runningChats = now;
   paintDots();
   paintBusy();
+}
+
+/* Every few seconds while something runs, and once more after it. */
+function graphicsSoon() {
+  if (Date.now() - (graphicsSoon.last || 0) < 8000) return;
+  graphicsSoon.last = Date.now();
+  refreshGraphics();
 }
 
 function renderApprovals() {
@@ -991,7 +978,7 @@ function renderApprovals() {
   const key = `${here}|${state.approvals.map((item) => item.approval_id).join()}`;
   if (key === state.approvalsShown) return;
   state.approvalsShown = key;
-  el("panel-alert").hidden = !state.approvals.length;
+  el("panel-alert").hidden = el("view-alert").hidden = !state.approvals.length;
   const wasAtBottom = isAtBottom();
   el("approval-list").replaceChildren(...state.approvals.map(approvalCard));
   if (wasAtBottom) scrollToBottom(true);
@@ -1167,7 +1154,12 @@ async function runCommand(line) {
       openSettings();
       return true;
     case "/threads":
-      focusSearch();
+      openSearch();
+      return true;
+    case "/models":
+    case "/compare":
+    case "/memory":
+      openView(name.slice(1));
       return true;
     case "/new":
       if (argument) await newThread(argument);
@@ -1682,13 +1674,6 @@ function fitRail() {
   el("rail-toggle").setAttribute("aria-expanded", String(!narrow.matches && !app.classList.contains("rail-hidden")));
 }
 
-function focusSearch() {
-  const app = el("app");
-  if (narrow.matches ? !app.classList.contains("rail-open") : app.classList.contains("rail-hidden")) toggleRail();
-  el("filter").focus();
-  el("filter").select();
-}
-
 /* --- where you are ------------------------------------------------------ */
 
 const draftKey = () => state.base || (state.workspace ? `new:${state.workspace.id}` : "");
@@ -1712,7 +1697,9 @@ function rememberLocation(project, session) {
 
 async function restoreLocation() {
   const params = new URLSearchParams(location.hash.slice(1));
+  closeView();
   await openById(params.get("project"), params.get("session"), false);
+  if (params.get("view")) openView(params.get("view"), false);
 }
 
 /* --- service state ------------------------------------------------------ */
@@ -1758,6 +1745,7 @@ async function connectWorkbench() {
     el("add-workspace").disabled = false;
     if (el("connect-dialog").open) el("connect-dialog").close();
     loadModels();
+    refreshGraphics();
     await refreshRuntime(); await pollApprovals();
   } catch (error) {
     if (error.status === 401) { setConnection("Access token needed", true); if (!el("connect-dialog").open) el("connect-dialog").showModal(); }
@@ -1770,7 +1758,6 @@ async function connectWorkbench() {
 
 function wire() {
   const on = (id, event, action) => el(id).addEventListener(event, action);
-  on("filter", "input", onFilter);
   on("jump", "click", () => scrollToBottom(false));
   on("composer", "submit", send);
   on("stop", "click", stopRun);
@@ -1781,7 +1768,7 @@ function wire() {
   on("new-thread", "click", () => startChat());
   on("add-workspace", "click", () => addWorkspace(""));
   on("open-settings", "click", openSettings);
-  on("runtime-setup", "click", openSettings);
+  on("runtime-setup", "click", () => openView("models"));
   on("close-settings", "click", closeSettings);
   on("drawer-scrim", "click", closeSettings);
   on("toast-close", "click", () => { el("toast").hidden = true; });
@@ -1815,15 +1802,14 @@ function wire() {
   });
   for (const button of document.querySelectorAll("[data-prompt]")) button.addEventListener("click", () => {
     if (!state.workspace) { addWorkspace(""); return; }
-    el("prompt").value = button.dataset.prompt;
-    autoGrow(); updateButtons(); el("prompt").focus();
+    fillPrompt(button.dataset.prompt);
   });
   on("scroller", "scroll", () => {
     if (state.pendingNew && isAtBottom()) { state.pendingNew = false; updateJump(); }
   });
   document.addEventListener("keydown", (event) => {
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && el("drawer").hidden) {
-      event.preventDefault(); focusSearch(); return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault(); openSearch(); return;
     }
     if (event.key === "Tab" && !el("drawer").hidden) {
       const fields = [...el("drawer-panel").querySelectorAll('button, input, select, textarea, a[href], [tabindex="0"]')].filter((node) => !node.disabled && node.offsetParent !== null);
@@ -1831,7 +1817,7 @@ function wire() {
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     }
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || document.querySelector("dialog[open]")) return;
     if (!el("drawer").hidden) closeSettings();
     else if (panel.open && !roomForBoth.matches && !el("app").classList.contains("rail-open")) closePanel();
     closeMobileRail();
@@ -1845,6 +1831,7 @@ async function boot() {
   fitRail();
   wire();
   wirePanel();
+  wireViews();
   await connectWorkbench();
   setInterval(refreshQueue, QUEUE_POLL_MS);
   setInterval(pollApprovals, APPROVAL_POLL_MS);

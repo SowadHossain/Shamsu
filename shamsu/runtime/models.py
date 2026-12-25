@@ -40,6 +40,10 @@ class ModelSpec:
     #     leaking inline <think> into the answer.
     supports_native_tools: bool = False
     is_reasoning: bool = False
+    # What a person choosing one needs: how big the download is, as the Ollama
+    # library lists it, and one plain line about it.
+    download_gb: float = 0.0
+    about: str = ""
 
 
 class ModelTier(str, Enum):
@@ -76,6 +80,8 @@ TIER_MODEL_SPECS: dict[ModelTier, tuple[ModelSpec, ...]] = {
         ModelSpec(
             "qwen2.5:3b-instruct",
             _THINKING_ROLES,
+            download_gb=1.9,
+            about="Small and quick. Better at chat than at code.",
             max_vram_gb=3.0,
             notes="Lightweight thinking/text anchor - runs on 8GB RAM, CPU-only machines.",
             supports_native_tools=True,
@@ -83,6 +89,8 @@ TIER_MODEL_SPECS: dict[ModelTier, tuple[ModelSpec, ...]] = {
         ModelSpec(
             "qwen2.5-coder:3b-instruct",
             _CODING_ROLES,
+            download_gb=1.9,
+            about="Small and quick. Good for small edits.",
             max_vram_gb=3.0,
             notes="Lightweight coding anchor - runs on 8GB RAM, CPU-only machines.",
             supports_native_tools=True,
@@ -92,6 +100,8 @@ TIER_MODEL_SPECS: dict[ModelTier, tuple[ModelSpec, ...]] = {
         ModelSpec(
             "qwen3.5:9b-q4_K_M",
             _THINKING_ROLES,
+            download_gb=6.6,
+            about="Strong at most tasks, but slower.",
             max_vram_gb=8.0,
             notes="Thinking/text anchor for routing, planning, review, docs, and chat. "
             "Replaces qwen3:8b, measured head-to-head on an 8GB card 2026-08-18: both "
@@ -104,6 +114,8 @@ TIER_MODEL_SPECS: dict[ModelTier, tuple[ModelSpec, ...]] = {
         ModelSpec(
             "qwen2.5-coder:7b-instruct",
             _CODING_ROLES,
+            download_gb=4.7,
+            about="Better at code than the small ones, and still quick.",
             max_vram_gb=8.0,
             notes="Coding anchor for generation, tests, and repair loops.",
             supports_native_tools=True,
@@ -113,6 +125,8 @@ TIER_MODEL_SPECS: dict[ModelTier, tuple[ModelSpec, ...]] = {
         ModelSpec(
             "mistral-nemo:12b",
             _THINKING_ROLES,
+            download_gb=7.1,
+            about="Large. Good at chat and planning.",
             max_vram_gb=12.0,
             notes="Heavier thinking/text anchor for 16GB+ RAM machines.",
             supports_native_tools=True,
@@ -120,6 +134,8 @@ TIER_MODEL_SPECS: dict[ModelTier, tuple[ModelSpec, ...]] = {
         ModelSpec(
             "qwen2.5-coder:14b",
             _CODING_ROLES,
+            download_gb=9.0,
+            about="Large. The strongest at code in this list.",
             max_vram_gb=14.0,
             notes=(
                 "Heavier coding anchor for 16GB+ RAM machines. Allowed above the "
@@ -142,11 +158,15 @@ MODEL_SPECS: tuple[ModelSpec, ...] = TIER_MODEL_SPECS[ModelTier.DEFAULT]
 # role anchor for any tier. Older default thinking anchors live here so they
 # stay first-class known models for anyone who kept them installed.
 _ALLOWED_EXTRA_SPECS: tuple[ModelSpec, ...] = (
-    ModelSpec("deepseek-r1:7b", roles=(), required=False, max_vram_gb=8.0,
+    ModelSpec("deepseek-r1:7b", roles=(), required=False, download_gb=4.7,
+              about="Thinks before it answers. Slow, and weaker at using tools.",
+              max_vram_gb=8.0,
               notes="Former default thinking anchor; kept allowed for existing installs. "
                     "No native tool calling - every call relied on the output salvager.",
               supports_native_tools=False, is_reasoning=True),
-    ModelSpec("gemma3:4b", roles=(), required=False, max_vram_gb=4.0,
+    ModelSpec("gemma3:4b", roles=(), required=False, download_gb=3.3,
+              about="Small. Good at chat, weaker at using tools.",
+              max_vram_gb=4.0,
               notes="Former default thinking anchor; kept allowed for existing installs.",
               supports_native_tools=False),
 )

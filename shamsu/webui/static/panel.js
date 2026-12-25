@@ -34,6 +34,7 @@ const roomForBoth = window.matchMedia("(min-width: 1200px)");
 
 function openPanel(tab = panel.tab) {
   if (!state.workspace) return;
+  if (view.name) leaveView();
   panel.open = true;
   paintPanel();
   showTab(tab);
@@ -47,9 +48,11 @@ function closePanel() {
 }
 
 function paintPanel() {
-  el("app").classList.toggle("panel-open", panel.open);
-  el("panel").hidden = !panel.open;
+  const showing = panel.open && !view.name;
+  el("app").classList.toggle("panel-open", showing);
+  el("panel").hidden = !showing;
   el("panel-open").setAttribute("aria-expanded", String(panel.open));
+  autoGrow();
   if (roomForBoth.matches) {
     try { localStorage.setItem("shamsu-panel", panel.open ? panel.tab : ""); } catch { /* It opens closed next time. */ }
   }
@@ -115,12 +118,14 @@ async function loadChanges() {
     panel.changes = null;
     panel.changesShown = "";
     paintChangeCount();
+    paintNext();
     el("changes-list").replaceChildren(make("p", "pane-note", `Could not read the changes. ${error.message}`));
     return;
   }
   if (id !== state.workspace?.id) return;
   panel.changes = changes;
   paintChangeCount();
+  paintNext();
   // Drawing the same list again would throw away your place in it.
   const key = JSON.stringify(changes);
   if (key === panel.changesShown) return;

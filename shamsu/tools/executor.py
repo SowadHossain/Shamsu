@@ -1034,6 +1034,8 @@ class CommandRunner(ICommandRunner):
             self.last_error_packet = packet if packet.actionable else None
             if packet.actionable:
                 self.diagnostics_workspace.save_packet(packet.to_dict())
+            elif exit_code == 0:
+                self.diagnostics_workspace.note_success(command)
             if self.session_logger:
                 self.session_logger.log(
                     "diagnostics.packet",

@@ -4,12 +4,15 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from shamsu.indexer.policy import DEFAULT_EXCLUDED_DIRS, DEFAULT_EXCLUDED_FILES
+from shamsu.indexer.policy import DEFAULT_EXCLUDED_DIRS, DEFAULT_EXCLUDED_FILES, walk_workspace_files
 from shamsu.patch.safety import is_git_internal_path, is_secret_file
 from shamsu.safety.sandbox import Sandbox, SecurityError
 
 MAX_ENTRIES = 500
 MAX_FILE_BYTES = 400_000
+#: A search looks at this many files and offers this many of them.
+MAX_SEARCHED = 20_000
+MAX_FOUND = 8
 
 
 def _inside(workspace: Path, relative: str) -> Path:
@@ -48,6 +51,21 @@ def list_folder(workspace: Path, relative: str = "") -> dict[str, Any]:
         "entries": entries[:MAX_ENTRIES],
         "more": max(0, len(entries) - MAX_ENTRIES),
     }
+
+
+def find_files(workspace: Path, words: str) -> dict[str, Any]:
+    """Files whose path holds every word. A match in the name comes first."""
+    root = Path(workspace).resolve()
+    wanted = words.lower().replace("\\", "/").split()
+    if not wanted:
+        return {"files": []}
+    found = []
+    for path in walk_workspace_files(root, limit=MAX_SEARCHED):
+        relative = path.relative_to(root).as_posix()
+        lowered, name = relative.lower(), path.name.lower()
+        if all(word in lowered for word in wanted):
+            found.append((not name.startswith(wanted[0]), wanted[-1] not in name, len(relative), relative))
+    return {"files": [item[-1] for item in sorted(found)[:MAX_FOUND]]}
 
 
 def read_file(workspace: Path, relative: str) -> dict[str, Any]:
