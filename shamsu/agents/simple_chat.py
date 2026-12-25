@@ -6674,7 +6674,7 @@ class SimpleChatLoop:
         catalog = _skill_catalog(self.workspace)
         if not catalog.skills:
             return ToolResult(
-                False, "There are no skills installed in this workspace.", {"skills": []}
+                False, "No skills are available in this workspace.", {"skills": []}
             )
         if not wanted:
             return ToolResult(
@@ -9009,7 +9009,7 @@ def _read_argument_summary(arguments: dict[str, Any]) -> str:
 
 
 @lru_cache(maxsize=8)
-def _skill_catalog(workspace: Path) -> Any:
+def _discovered_skills(workspace: Path) -> Any:
     """The skill catalogue for *workspace*, discovered once per run.
 
     Cached because discovery walks three directories and the answer cannot
@@ -9024,6 +9024,18 @@ def _skill_catalog(workspace: Path) -> Any:
         from shamsu.skills.types import SkillCatalog
 
         return SkillCatalog()
+
+
+def _skill_catalog(workspace: Path) -> Any:
+    """The skills this run may use: none unless `SHAMSU_SKILLS` is on.
+
+    Every route to a skill - the prompt's index, the automatic match and
+    `use_skill` - starts here, so the switch turns all of them off together.
+    """
+    from shamsu.skills.loader import skills_mode_from_env
+    from shamsu.skills.types import SkillCatalog
+
+    return _discovered_skills(workspace) if skills_mode_from_env() == "on" else SkillCatalog()
 
 
 #: What a file extension says about which skills could ever apply here. Only

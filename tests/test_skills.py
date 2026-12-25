@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
+import pytest
 from rich.console import Console
 
 from shamsu.action_ledger.context import clear_current_run, set_current_run
@@ -188,3 +190,53 @@ def test_skills_suggest_alias_and_close_name_hint(tmp_path: Path):
     assert "react-vite" in suggest_output
     assert "Did you mean:" in typo_output
     assert "react-vite" in typo_output
+
+
+# -- SHAMSU_SKILLS in the default chat loop (audit F15) ------------------------
+
+SKILL_REQUEST = "set up react-vite for this project"
+
+
+def _sent_and_replies(tmp_path: Path) -> tuple[str, list[str]]:
+    from tests.test_simple_chat import _loop, _text
+
+    (tmp_path / "App.jsx").write_text("export default 1;\n", encoding="utf-8")
+    call = {"function": {"name": "use_skill", "arguments": {"name": "react-vite"}}}
+    ask = {"message": {"role": "assistant", "content": "", "tool_calls": [call]}}
+    loop = _loop(tmp_path, [ask, _text("done")])
+    asyncio.run(loop.run(SKILL_REQUEST))
+    sent = json.dumps(loop.client.calls[0]["messages"])
+    return sent, [m.content for m in loop.state.all_messages if m.role == "tool"]
+
+
+def test_skills_reach_the_default_loop_when_on(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("SHAMSU_SKILLS", "on")
+
+    sent, replies = _sent_and_replies(tmp_path)
+
+    assert "How this project does react-vite" in sent
+    assert json.loads(replies[0])["ok"] is True
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow"])
+def test_the_switch_turns_skills_off_in_the_default_loop(tmp_path: Path, monkeypatch, mode):
+    monkeypatch.setenv("SHAMSU_SKILLS", mode)
+
+    sent, replies = _sent_and_replies(tmp_path)
+
+    assert "react-vite" not in sent.replace(SKILL_REQUEST, "")
+    assert json.loads(replies[0])["ok"] is False
+
+
+@pytest.mark.parametrize("mode", ["on", "off"])
+def test_skills_explain_shows_what_the_default_loop_would_do(tmp_path: Path, monkeypatch, mode):
+    from shamsu.skills.cli import handle_skills_command
+
+    monkeypatch.delenv("SHAMSU_LEGACY_ROUTING", raising=False)
+    monkeypatch.setenv("SHAMSU_SKILLS", mode)
+    (tmp_path / "App.jsx").write_text("export default 1;\n", encoding="utf-8")
+    console = Console(record=True, width=200)
+
+    handle_skills_command(f"/skills explain {SKILL_REQUEST}", tmp_path, console)
+
+    assert ("How this project does react-vite" in console.export_text()) is (mode == "on")

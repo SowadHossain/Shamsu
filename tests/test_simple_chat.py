@@ -7395,10 +7395,10 @@ def test_the_developer_skill_agrees_with_the_shipped_write_path(tmp_path):
     """It said "Default to write_file with the COMPLETE file content" - the
     exact opposite of the 60-line rule the tool now enforces. A skill that
     fights the harness is worse than no skill."""
-    from shamsu.agents.simple_chat import _skill_catalog
+    from shamsu.agents.simple_chat import _discovered_skills
 
-    _skill_catalog.cache_clear()
-    body = _skill_catalog(tmp_path).skills["developer"].instructions
+    _discovered_skills.cache_clear()
+    body = _discovered_skills(tmp_path).skills["developer"].instructions
 
     assert "COMPLETE file content" not in body
     assert "60 lines" in body

@@ -13,6 +13,10 @@ from shamsu.skills.selector import render_skill_context, select_skills_for_task
 from shamsu.skills.types import SkillCatalog
 
 
+#: Only for the preview. A real turn's budget depends on the model's window.
+EXPLAIN_BUDGET_TOKENS = 2000
+
+
 def handle_skills_command(user_input: str, workspace: Path, console: Console) -> None:
     parts = user_input.split(maxsplit=2)
     command = parts[1].strip().lower() if len(parts) > 1 else "list"
@@ -89,6 +93,21 @@ def _print_skill_explanation(
     catalog: SkillCatalog,
     console: Console,
 ) -> None:
+    from shamsu.agents.simple_chat import simple_mode_enabled
+
+    mode = skills_mode_from_env()
+    if simple_mode_enabled():
+        if mode != "on":
+            console.print(f"[dim]Skills are {mode} (SHAMSU_SKILLS), so none are used.[/dim]")
+            return
+        from shamsu.agents.simple_skills import render_skill
+
+        text = render_skill(workspace, prompt, EXPLAIN_BUDGET_TOKENS)
+        if text:
+            console.print(Panel(text, title="Added to that request", border_style="cyan"))
+        else:
+            console.print("[dim]No skill matches that prompt closely enough to be added.[/dim]")
+        return
     selection = select_skills_for_task(workspace, prompt, catalog=catalog)
     if not selection.selected:
         console.print("[dim]No skills selected for that prompt.[/dim]")

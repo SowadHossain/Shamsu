@@ -4,6 +4,14 @@ One entry per completed task, newest at the top. Raw model/test output lives in
 `logs/test-runs/<date>-<task>.log`. Since 2026-12-25 that folder is kept locally
 and not published; older logs are in git history at `cead4b7`.
 
+### 2026-12-25 - The skills switch did nothing in the default mode
+Files edited: `shamsu/agents/simple_chat.py`, `shamsu/skills/cli.py`,
+`tests/test_skills.py`, `tests/test_simple_chat.py`
+What changed: `SHAMSU_SKILLS=off` (or `shadow`) now removes skills from the prompt
+and from `use_skill`. `/skills explain` shows what the default mode would add; it
+used to describe a different selector (audit F15).
+Tests: 5 new | Log: logs/test-runs/2026-12-25-issue-fixes.log
+
 ### 2026-12-25 - Work was called verified when nothing had checked it
 Files edited: `shamsu/agents/simple_chat.py`, `tests/test_contract_evidence.py`,
 `tests/test_simple_chat.py`
