@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -238,6 +240,50 @@ def test_webhook_server_accepts_telegram_updates_with_secret() -> None:
     asyncio.run(scenario())
 
     assert received == [44]
+
+
+@pytest.mark.parametrize(
+    ("path", "secret", "status"),
+    [("/telegram/secret", "wrong", b"403"), ("/elsewhere", "secret", b"404")],
+)
+def test_a_refused_webhook_call_always_gets_its_answer(
+    path: str, secret: str, status: bytes
+) -> None:
+    """The server used to close with the body unread, so Windows reset the
+    connection and the caller now and then lost the reply."""
+
+    async def scenario() -> bytes:
+        async def process(_update) -> None:
+            raise AssertionError("a refused call must not be processed")
+
+        server = TelegramWebhookServer(
+            host="127.0.0.1",
+            port=0,
+            path="/telegram/secret",
+            secret_token="secret",
+            loop=asyncio.get_running_loop(),
+            process_update=process,
+        )
+        server.start()
+        try:
+            return await asyncio.to_thread(call, server.port)
+        finally:
+            await asyncio.to_thread(server.stop)
+
+    def call(port: int) -> bytes:
+        body = b"x" * 200_000
+        head = (
+            f"POST {path} HTTP/1.1\r\nHost: localhost\r\n"
+            f"X-Telegram-Bot-Api-Secret-Token: {secret}\r\n"
+            f"Content-Length: {len(body)}\r\n\r\n"
+        ).encode()
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as client:
+            client.sendall(head + body)
+            # Long enough for a reset to arrive before the answer is read.
+            time.sleep(0.3)
+            return client.recv(4096)
+
+    assert status in asyncio.run(scenario()).split(b"\r\n")[0]
 
 
 def test_the_bound_workspace_is_recorded_where_another_process_can_read_it(
