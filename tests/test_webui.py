@@ -809,6 +809,19 @@ def test_a_prompt_is_refused_when_the_token_is_demanded(chat_portal, monkeypatch
     assert caught.value.code == 401
 
 
+def test_a_refusal_always_reaches_the_page(chat_portal, monkeypatch):
+    """Refusing without reading the body reset the connection now and then."""
+    from shamsu.webui.server import TOKEN_ENV
+
+    portal, session_id, _client, _store, _runner = chat_portal
+    monkeypatch.setenv(TOKEN_ENV, "1")
+    base = f"/api/workspaces/{_wsid(portal)}/sessions/{session_id}"
+    for _ in range(40):
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            _post(portal, f"{base}/prompt", {"text": "x" * 20_000}, token=None)
+        assert caught.value.code == 401
+
+
 def test_a_prompt_from_a_foreign_origin_is_refused(chat_portal):
     """A POST is exactly what DNS rebinding would want to reach."""
     import json as _json

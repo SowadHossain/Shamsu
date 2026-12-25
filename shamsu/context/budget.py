@@ -221,11 +221,21 @@ def shared_num_ctx(model_name: str) -> int:
     return min(ctx_window_for_model(model_name), chat_ctx_ceiling())
 
 
+@lru_cache(maxsize=1024)
+def _encoded_length(tokenizer: Any, text: str) -> int:
+    """Cached because a budget pass re-counts every message each time one shrinks.
+
+    Uncached, trimming a 120-message conversation encoded it 118 times over: 95
+    seconds of a turn in which nothing else happened.
+    """
+    return len(tokenizer.encode(text).ids)
+
+
 def count_tokens(text: str) -> int:
     """Count tokens with the vendored tokenizer, falling back to char/4."""
     tokenizer = _load_tokenizer()
     if tokenizer is not None:
-        return len(tokenizer.encode(text).ids)
+        return _encoded_length(tokenizer, text)
     return max(len(text) // CHARS_PER_TOKEN_ESTIMATE, 0)
 
 

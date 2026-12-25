@@ -46,6 +46,8 @@ STATIC_DIR = Path(__file__).parent / "static"
 
 #: Bodies larger than this are refused before being read. A prompt is text.
 MAX_BODY_BYTES = 256 * 1024
+#: How long a refused request may take to finish sending what is thrown away.
+REFUSED_BODY_SECONDS = 2.0
 
 
 class _QuietHTTPServer(ThreadingHTTPServer):
@@ -347,13 +349,13 @@ def _build_handler(portal: WebPortal):
             path = unquote(parsed.path)
             query = parse_qs(parsed.query)
             if not self._origin_is_local():
-                self._error(403, "cross-origin requests are refused")
+                self._refuse_post(403, "cross-origin requests are refused")
                 return
             if not path.startswith("/api/"):
-                self._error(404, "not found")
+                self._refuse_post(404, "not found")
                 return
             if not self._authorized(query):
-                self._error(401, "a valid token is required")
+                self._refuse_post(401, "a valid token is required")
                 return
             body = self._read_body()
             if body is None:
@@ -369,6 +371,20 @@ def _build_handler(portal: WebPortal):
                 return
             except Exception as exc:  # noqa: BLE001 - never take the portal down
                 self._error(500, f"{type(exc).__name__}: {exc}")
+
+        def _refuse_post(self, status: int, message: str) -> None:
+            """Answer, after taking the body off the wire.
+
+            Closing a socket with unread data resets it on Windows, and the page
+            then saw a dropped connection instead of "a valid token is required".
+            """
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                self.connection.settimeout(REFUSED_BODY_SECONDS)
+                self.rfile.read(max(0, min(length, MAX_BODY_BYTES)))
+            except (ValueError, OSError):
+                pass
+            self._error(status, message)
 
         def _read_body(self) -> dict | None:
             try:

@@ -4,6 +4,15 @@ One entry per completed task, newest at the top. Raw model/test output lives in
 `logs/test-runs/<date>-<task>.log`. Since 2026-12-25 that folder is kept locally
 and not published; older logs are in git history at `cead4b7`.
 
+### 2026-12-25 - Long pause on long chats, and a refusal that got lost
+Files edited: `shamsu/context/budget.py`, `shamsu/webui/server.py`, `tests/test_webui.py`
+What changed: trimming a long conversation counted every message again after each cut,
+95 seconds in the measured case; counts are now cached (the whole test went from 113s
+to 13s). When the web page refused a request it could drop the connection before the
+reason arrived; it now reads the request first.
+Tests: 1 new, which fails without the fix; the existing trimming test shows the speed
+| Log: logs/test-runs/2026-12-25-issue-fixes.log
+
 ### 2026-12-25 - Exit code, session list, web panel and start-up time
 Files edited: `shamsu/agents/{simple_chat,chat_loop}.py`, `shamsu/session/manager.py`,
 `shamsu/mcp/manager.py`, `shamsu/webui/static/app.css`, 5 test files
