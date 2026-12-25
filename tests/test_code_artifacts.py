@@ -2,29 +2,17 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
-import pytest
 
-from shamsu.agents.chat_loop import AgentChatLoop
 from shamsu.artifacts.code import (
-    CONTRADICTIONS_LOG,
-    REGENERATION_QUEUE,
     FreshnessStatus,
     artifact_brief,
     build_repository_artifacts,
-    hash_source_text,
-    invalidate_artifacts_if_hash_mismatch,
     load_freshness_index,
-    mark_artifacts_stale_for_paths,
-    refresh_artifacts_for_paths,
     retrieve_structural_context,
     search_artifacts,
 )
-from shamsu.context.compiler import ContextCompiler
-from shamsu.runtime.task_state import RuntimeStateStore
 from shamsu.tools.agent_tools import AgentToolRegistry
-from shamsu.types import RunStatus
 
 
 def _write_sample_repo(root: Path) -> None:
@@ -128,26 +116,6 @@ def test_artifacts_record_freshness_metadata(tmp_path: Path):
     assert "modules/app__service.py.json" in index["artifacts"]
 
 
-def test_source_change_marks_related_artifacts_stale_and_schedules_regeneration(tmp_path: Path):
-    _write_sample_repo(tmp_path)
-    build_repository_artifacts(tmp_path)
-
-    result = mark_artifacts_stale_for_paths(tmp_path, ["app/service.py"], reason="unit test change")
-
-    root = tmp_path / ".shamsu" / "artifacts"
-    module = json.loads((root / "modules" / "app__service.py.json").read_text(encoding="utf-8"))
-    dependency_graph = json.loads((root / "dependency_graph.json").read_text(encoding="utf-8"))
-    test_map = json.loads((root / "test_map.json").read_text(encoding="utf-8"))
-    queue = json.loads((root / REGENERATION_QUEUE).read_text(encoding="utf-8"))
-
-    assert "modules/app__service.py.json" in result["affected"]
-    assert module["freshness_status"] == FreshnessStatus.STALE.value
-    assert "code_index.json" in result["affected"]
-    assert dependency_graph["freshness_status"] == FreshnessStatus.STALE.value
-    assert test_map["freshness_status"] == FreshnessStatus.STALE.value
-    assert queue["items"][0]["source_paths"] == ["app/service.py"]
-
-
 def test_artifact_consumers_skip_known_stale_cards(tmp_path: Path):
     _write_sample_repo(tmp_path)
     build_repository_artifacts(tmp_path)
@@ -167,88 +135,6 @@ def test_artifact_consumers_skip_known_stale_cards(tmp_path: Path):
     hits = search_artifacts(tmp_path, "UserService", limit=5)
 
     assert all(not hit.startswith("app.service") for hit in hits)
-
-
-def test_fresh_file_read_contradiction_invalidates_and_records_artifact(tmp_path: Path):
-    _write_sample_repo(tmp_path)
-    build_repository_artifacts(tmp_path)
-    changed = (
-        '"""Changed service."""\n'
-        "def public_api(name):\n"
-        "    return {'changed': name}\n"
-    )
-    (tmp_path / "app" / "service.py").write_text(changed, encoding="utf-8")
-
-    result = invalidate_artifacts_if_hash_mismatch(
-        tmp_path,
-        "app/service.py",
-        hash_source_text(changed),
-        source="file.read",
-    )
-
-    root = tmp_path / ".shamsu" / "artifacts"
-    module = json.loads((root / "modules" / "app__service.py.json").read_text(encoding="utf-8"))
-    contradictions = (root / CONTRADICTIONS_LOG).read_text(encoding="utf-8")
-    queue = json.loads((root / REGENERATION_QUEUE).read_text(encoding="utf-8"))
-
-    assert "modules/app__service.py.json" in result["affected"]
-    assert module["freshness_status"] == FreshnessStatus.INVALIDATED.value
-    assert "app/service.py" in contradictions
-    assert queue["items"][0]["status"] == "PENDING"
-
-
-def test_refresh_regenerates_invalidated_artifacts_with_current_hash(tmp_path: Path):
-    _write_sample_repo(tmp_path)
-    build_repository_artifacts(tmp_path)
-    changed = (
-        '"""Changed service."""\n'
-        "def public_api(name):\n"
-        "    return {'changed': name}\n"
-    )
-    (tmp_path / "app" / "service.py").write_text(changed, encoding="utf-8")
-    invalidate_artifacts_if_hash_mismatch(tmp_path, "app/service.py", hash_source_text(changed))
-
-    refresh_artifacts_for_paths(tmp_path, ["app/service.py"])
-
-    root = tmp_path / ".shamsu" / "artifacts"
-    module = json.loads((root / "modules" / "app__service.py.json").read_text(encoding="utf-8"))
-    queue = json.loads((root / REGENERATION_QUEUE).read_text(encoding="utf-8"))
-    assert module["freshness_status"] == FreshnessStatus.FRESH.value
-    assert module["source_hashes"]["app/service.py"] == hash_source_text(changed)
-    assert queue["items"] == []
-
-
-def test_chat_loop_refreshes_artifacts_after_successful_mutation(tmp_path: Path):
-    _write_sample_repo(tmp_path)
-    build_repository_artifacts(tmp_path)
-    changed = (
-        '"""Changed service."""\n'
-        "def public_api(name):\n"
-        "    return {'changed': name}\n"
-    )
-    (tmp_path / "app" / "service.py").write_text(changed, encoding="utf-8")
-    loop = AgentChatLoop(
-        tmp_path,
-        client=SimpleNamespace(),
-        llm=SimpleNamespace(),
-        use_planner=False,
-        use_long_term_memory=False,
-        hydrate_history=False,
-    )
-
-    loop._sync_artifacts_after_tool_result(
-        name="write_file",
-        arguments={"filepath": "app/service.py"},
-        result=SimpleNamespace(
-            ok=True,
-            data={"resolved_filepath": "app/service.py", "touched_files": ["app/service.py"]},
-        ),
-    )
-
-    root = tmp_path / ".shamsu" / "artifacts"
-    module = json.loads((root / "modules" / "app__service.py.json").read_text(encoding="utf-8"))
-    assert module["freshness_status"] == FreshnessStatus.FRESH.value
-    assert module["source_hashes"]["app/service.py"] == hash_source_text(changed)
 
 
 def test_artifact_brief_and_search_use_cards_without_raw_code_dump(tmp_path: Path):
@@ -299,33 +185,6 @@ def test_structural_retrieval_answers_exact_path_and_module_importers(tmp_path: 
     assert "app/service.py" in result["dependency_graph"]
     assert "app.routes" in result["dependency_graph"]["app/service.py"]["importers"] or "app/routes.py" in result["dependency_graph"]["app/service.py"]["importers"]
     assert any(route["path"] == "app/routes.py" for route in result["routes"])
-
-
-@pytest.mark.asyncio
-async def test_context_compiler_includes_code_artifact_brief(tmp_path: Path):
-    _write_sample_repo(tmp_path)
-    build_repository_artifacts(tmp_path)
-    store = RuntimeStateStore(tmp_path, db_path=tmp_path / "state.db")
-    task = store.create_task(
-        run_id="run",
-        task_id="task",
-        user_request="where is UserService implemented?",
-        project_id="demo",
-    )
-    task.status = RunStatus.RUNNING
-    store.save_task(task, checkpoint_kind="started")
-    compiler = ContextCompiler(
-        store=store,
-        task_id_getter=lambda: "task",
-        workspace_root=tmp_path,
-        system_prompt_getter=lambda: "SYSTEM",
-        allowed_tools_getter=lambda: [],
-    )
-
-    messages = await compiler.compile(8000, [])
-
-    assert "code_artifacts" in messages[1]["content"]
-    assert "UserService" in messages[1]["content"]
 
 
 def test_project_inspect_exposes_artifact_summary(tmp_path: Path):

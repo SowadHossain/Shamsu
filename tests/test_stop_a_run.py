@@ -33,7 +33,6 @@ for n in range(300):
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setenv("SHAMSU_HOME", str(tmp_path / "home"))
-    monkeypatch.delenv("SHAMSU_LEGACY_ROUTING", raising=False)
     root = tmp_path / "project"
     root.mkdir()
     (root / "slow.py").write_text(SLOW, encoding="utf-8")

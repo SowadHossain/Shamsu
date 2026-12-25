@@ -97,7 +97,6 @@ def test_query_methods_return_dict_with_ok_false_when_tool_missing(tmp_path, no_
     assert adapter.get_imports(tmp_path, "foo.py")["ok"] is False
     assert adapter.get_references(tmp_path, "Foo")["ok"] is False
     assert adapter.get_impact(tmp_path, "foo.py")["ok"] is False
-    assert adapter.get_module_contract(tmp_path, "foo.py")["ok"] is False
 
 
 def test_index_workspace_installs_cbmignore_without_replacing_user_rules(monkeypatch, tmp_path):

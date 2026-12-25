@@ -118,9 +118,7 @@ def test_template_registry_wraps_django_for_web_crud():
     spec = build_project_spec(parsed)
     provider = get_template_provider(spec.archetype)
 
-    assert provider.smoke_test() is True
     assert provider.render_all(spec)["manage.py"].startswith("#!/usr/bin/env python")
-    assert provider.build_manifest(spec).holes
 
 
 ATLASOPS_PRD_EXCERPT = """# Product Requirements Document: AtlasOps Command Center

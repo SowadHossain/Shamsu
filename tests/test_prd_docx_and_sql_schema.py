@@ -246,18 +246,6 @@ def test_an_atmentioned_docx_resolves_with_its_text(tmp_path: Path):
     assert "Buyers can search listings." in context.content
 
 
-def test_a_docx_named_in_a_build_request_is_the_prd_whatever_it_is_called(tmp_path: Path):
-    """A document SHAMSU reads is never code it writes, so an explicitly named
-    one is the requirements document even when its name says nothing."""
-    from shamsu.cli.repl import _resolved_prd_reference
-
-    _write_docx(tmp_path / "unnamed spec.docx", _paragraph("Doc", bold=True) + _paragraph("Body."))
-
-    found = _resolved_prd_reference("build the app from @'unnamed spec.docx'", tmp_path)
-
-    assert found is not None and Path(found).name == "unnamed spec.docx"
-
-
 def test_ingest_docs_reads_a_docx_instead_of_decoding_it_as_text(tmp_path: Path):
     """`.docx` is a zip: `read_text` on one raises UnicodeDecodeError."""
     from shamsu.retriever.documents import DOCUMENT_SOURCE_SUFFIXES

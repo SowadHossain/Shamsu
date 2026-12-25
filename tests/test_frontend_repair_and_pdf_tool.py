@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from shamsu.cli import repl
 from shamsu.tools.agent_tools import AgentToolRegistry
 
 
@@ -21,30 +20,6 @@ def test_agent_read_file_tool_extracts_pdf_text(tmp_path: Path):
 
     assert result.ok is True
     assert expected.strip() in result.data["content"]
-
-
-def test_frontend_repair_request_injects_code_around_tsc_error_lines(tmp_path: Path):
-    game_dir = tmp_path / "src" / "game"
-    game_dir.mkdir(parents=True)
-    lines = [f"const line{i} = {i};" for i in range(1, 90)]
-    lines[70] = "function broken(a, b {"  # line 71 (1-indexed), missing ')'
-    (game_dir / "rules.ts").write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-    errors = (
-        "src/game/rules.ts(71,17): error TS1005: ')' expected.\n"
-        "src/game/rules.ts(71,32): error TS1005: ',' expected.\n"
-    )
-
-    request = repl._build_frontend_repair_request(errors, tmp_path, Path("."))
-
-    assert "function broken(a, b {" in request
-    assert "src/game/rules.ts around line 71" in request
-
-
-def test_frontend_repair_request_omits_snippet_section_when_no_locations_found():
-    request = repl._build_frontend_repair_request("some vague build failure", Path("."), Path("."))
-
-    assert "Actual code around" not in request
 
 
 def _write_minimal_pdf(path: Path, text: str) -> None:

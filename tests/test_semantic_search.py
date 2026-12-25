@@ -133,13 +133,3 @@ def test_cosine_basics():
     assert _cosine([1, 0], [0, 1]) == 0.0
     assert _cosine([], [1.0]) == 0.0
     assert _cosine([0.0, 0.0], [1.0, 1.0]) == 0.0
-
-
-def test_grounding_sets_stay_in_sync_with_plan_mode():
-    """semantic.py duplicates plan_mode's suffix/dir sets rather than importing
-    the agents layer into the retriever layer. This is the sync guard."""
-    from shamsu.agents import plan_mode
-    from shamsu.retriever import semantic
-
-    assert semantic._SOURCE_SUFFIXES == plan_mode._SOURCE_SUFFIXES
-    assert semantic._IGNORED_DIRS == plan_mode._IGNORED_DIRS

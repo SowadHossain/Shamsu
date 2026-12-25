@@ -4,6 +4,23 @@ One entry per completed task, newest at the top. Raw model/test output lives in
 `logs/test-runs/<date>-<task>.log`. Since 2026-12-25 that folder is kept locally
 and not published; older logs are in git history at `cead4b7`.
 
+### 2026-12-26 - Removed the old routing mode
+Files edited: 29 modules deleted (among them `shamsu/agents/{orchestrator,qa_workflow,
+audit_workflow,doc_workflow,test_generation_workflow}.py`, `shamsu/runtime/engine.py`,
+`shamsu/context/compiler.py`), about 60 trimmed (mostly `shamsu/cli/repl.py`, 20,400 to
+7,400 lines, and `shamsu/agents/chat_loop.py`), 33 test files deleted, about 70 trimmed,
+`tests/conftest.py`, `CHANGELOG.md`, `agent context/{AGENTS,CURRENT_STATE}.md`
+What changed: `SHAMSU_LEGACY_ROUTING=1` and everything only it could reach are gone: about
+28,000 of 131,700 lines of code. Every typed command still works. Two gaps in the tests are
+closed: a background program that dies at once must report why, and a patch that fails
+halfway must leave no new file behind.
+Tests: full suite on Windows, 3846 tests, 3844 passed, 2 skipped (4753 before; the rest only
+covered the old mode). 172 lines typed into the terminal gave the same output before and
+after | Log: logs/test-runs/2026-12-26-remove-old-mode.log
+Known: `test_webhook_server_accepts_telegram_updates_with_secret` fails about 1 time in 12
+on Windows, also before this change. `/django fix-tests` closes the terminal when Ollama is
+not running, also before this change. Not tried with a real model.
+
 ### 2026-12-26 - New web page, part 3: models, compare, memory, search, suggestions
 Files edited: `shamsu/webui/{compare,notes}.py`, `shamsu/runtime/hardware.py` and
 `shamsu/webui/static/views.js` (new), `shamsu/webui/{api,files,server}.py`,

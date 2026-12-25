@@ -37,7 +37,6 @@ from shamsu.context.manager import ContextBudgetManager
 from shamsu.interfaces import ILLMManager
 from shamsu.memory.service import MemoryService
 from shamsu.runtime.models import (
-    SPECIALIST_MODELS,
     model_for_role,
     model_is_reasoning,
     role_should_think,
@@ -70,9 +69,6 @@ def _timeout_env(name: str, default: float) -> float:
 #    (tool calls), generous for slow HW but never "wait all day". SHAMSU_LLM_TIMEOUT.
 LLM_CONNECT_TIMEOUT_SECONDS = _timeout_env("SHAMSU_LLM_CONNECT_TIMEOUT", 15.0)
 LLM_IDLE_TIMEOUT_SECONDS = _timeout_env("SHAMSU_LLM_IDLE_TIMEOUT", 180.0)
-LLM_TOTAL_TIMEOUT_SECONDS = _timeout_env("SHAMSU_LLM_TIMEOUT", 600.0)
-
-
 def _streaming_timeout() -> httpx.Timeout:
     """No total cap - progress (any token within the idle window) keeps it alive;
     silence past the idle window trips ReadTimeout = stalled/deadlocked."""
@@ -84,11 +80,6 @@ def _streaming_timeout() -> httpx.Timeout:
     )
 
 
-def _blocking_timeout() -> httpx.Timeout:
-    """Bounded overall cap for the non-streamed path, short connect to fail fast."""
-    return httpx.Timeout(LLM_TOTAL_TIMEOUT_SECONDS, connect=LLM_CONNECT_TIMEOUT_SECONDS)
-
-
 # Models that rejected `think: true` (older Ollama build, or a model without a
 # thinking mode). Remembered per-process so the retry-without-think costs at
 # most one 400 per model rather than one per call.
@@ -98,9 +89,6 @@ _THINK_UNSUPPORTED: set[str] = set()
 class LLMStalledError(RuntimeError):
     """Raised when a local model produces no output for the idle window - a
     likely deadlock/stall, surfaced clearly instead of a raw httpx timeout."""
-
-# Model assignment â€” see SHAMSU_model_architecture.md for full rationale.
-OLLAMA_MODELS = SPECIALIST_MODELS
 
 # Temperature per specialist â€” see ENGINEERING_HARNESS.md Â§1.
 SPECIALIST_TEMPS = {
@@ -508,96 +496,6 @@ class LLMManager(ILLMManager):
             except Exception:
                 pass
 
-    async def chat_with_tools(
-        self,
-        model: str,
-        messages: list[dict],
-        tools: list[dict] | None = None,
-        temperature: float = 0.1,
-        keep_alive: str = "10m",
-        num_ctx: int | None = None,
-        role: str = "agent-chat-tools",
-        workflow_id: str = "agent-chat-tools",
-    ) -> dict:
-        """Call Ollama's native chat endpoint with optional tool schemas."""
-        payload = {
-            "model": model,
-            "messages": messages,
-            "stream": False,
-            "options": {
-                "temperature": temperature,
-                "num_ctx": num_ctx or shared_num_ctx(model),
-                "top_p": 0.9,
-                "repeat_penalty": 1.0,
-            },
-            "keep_alive": keep_alive,
-        }
-        if tools:
-            payload["tools"] = tools
-        if self.session_logger:
-            self.session_logger.log(
-                "llm.request",
-                {
-                    "specialist": role,
-                    "model": model,
-                    "endpoint": f"{self.base_url}/api/chat",
-                    "tool_count": len(tools or []),
-                },
-                "Chat tool request sent to local model",
-                workflow_id=workflow_id,
-            )
-        ledger_call_id = ""
-        if self.action_ledger:
-            # Hand over the real request - system prompt, every message, and the
-            # tool schemas - instead of a reconstruction from the last 8
-            # messages, which silently dropped exactly the context needed to
-            # explain why a model answered the way it did.
-            ledger_call_id = self.action_ledger.log_model_call_started(
-                role, model, messages=messages, tools=tools
-            )
-        started = time.perf_counter()
-        try:
-            async with httpx.AsyncClient(timeout=_blocking_timeout()) as client:
-                response = await client.post(f"{self.base_url}/api/chat", json=payload)
-                response.raise_for_status()
-                data = response.json()
-        except Exception as exc:
-            if self.action_ledger:
-                self.action_ledger.log_model_call_finished(
-                    role,
-                    model,
-                    duration_ms=round((time.perf_counter() - started) * 1000, 2),
-                    call_id=ledger_call_id,
-                    error=f"{type(exc).__name__}: {exc}",
-                )
-            raise
-        content = ""
-        message = data.get("message")
-        if isinstance(message, dict):
-            content = str(message.get("content") or "")
-        if self.session_logger:
-            self.session_logger.log(
-                "llm.response",
-                {
-                    "specialist": role,
-                    "model": model,
-                    "duration_ms": round((time.perf_counter() - started) * 1000, 2),
-                    "response_chars": len(content),
-                    "has_tool_calls": bool((message or {}).get("tool_calls") if isinstance(message, dict) else False),
-                },
-                "Chat tool response returned",
-                workflow_id=workflow_id,
-            )
-        if self.action_ledger:
-            self.action_ledger.log_model_call_finished(
-                role,
-                model,
-                content,
-                duration_ms=round((time.perf_counter() - started) * 1000, 2),
-                meta={"tool_count": len(tools or [])},
-                call_id=ledger_call_id,
-            )
-        return data
     async def generate_structured(
         self,
         role: str,
@@ -946,136 +844,6 @@ class LLMManager(ILLMManager):
             )
         return LLMResponse(raw=raw, format="text", model_used=model_name)
 
-    async def _generate_stream(
-        self, model: str, system: str, prompt: str,
-        on_token: Callable[[str], None],
-        temperature: float = 0.1, keep_alive: str = "10m", num_ctx: int | None = None,
-        _estimated_tokens: int = 0,
-        _ledger_call_id: str = "",
-        _role: str = "",
-    ) -> str:
-        payload = {
-            "model": model,
-            "prompt": prompt,
-            "system": system,
-            "stream": True,
-            "options": {
-                "temperature": temperature,
-                "num_ctx": num_ctx or shared_num_ctx(model),
-                "top_p": 0.9,
-                "repeat_penalty": 1.0,
-            },
-            "keep_alive": keep_alive,
-        }
-        # Reasoning stays out of the visible answer tokens: `on_token` only ever
-        # sees "response" chunks, never "thinking" ones.
-        text, thinking, prompt_eval_count = await self._stream_completion(
-            model, payload, on_token, role=_role
-        )
-        self._log_thinking(model, thinking, _ledger_call_id, _role)
-        # Same calibration as the non-streaming path (see _generate) - the
-        # final streamed chunk carries the same ground-truth prompt_eval_count.
-        if self.budget_manager and _estimated_tokens > 0 and prompt_eval_count:
-            self.budget_manager.calibrate_from_response(model, prompt_eval_count, _estimated_tokens)
-        return text
-
-    async def run_specialist_stream(
-        self, specialist: str, pack: ContextPack, on_token: Callable[[str], None]
-    ) -> LLMResponse:
-        """Like run_specialist, but streams tokens to on_token as they arrive.
-
-        Falls back cleanly: the caller still gets the full text in the returned
-        LLMResponse, so a non-streaming renderer can print it after the fact.
-        """
-        model_name = model_for_role(specialist)
-        await self._ensure_model(model_name)
-        temp = SPECIALIST_TEMPS.get(specialist, 0.2)
-        pack = self._with_long_term_memory(pack, specialist)
-        prompt = self._format_pack(pack)
-
-        # Budget check: estimate tokens, compact if near the limit, show
-        # indicator. Mirrors run_specialist - streaming must not skip this,
-        # otherwise the context/token indicator never renders for the
-        # streaming path (QA, PRD summaries, ...) and an over-budget pack is
-        # never compacted before being sent.
-        estimated_tokens = 0
-        if self.budget_manager:
-            budget = self.budget_manager.compute(model_name, specialist, prompt)
-            if self.budget_manager.should_compact(budget):
-                pack = self.budget_manager.compact_pack(pack, budget)
-                prompt = self._format_pack(pack)
-                budget = self.budget_manager.compute(model_name, specialist, prompt)
-                budget = replace(budget, compacted=True)
-            self.budget_manager.show_indicator(budget)
-            # RAW, not calibrated: this feeds calibrate_from_response, and
-            # the factor must not be measured against its own output.
-            estimated_tokens = budget.raw_estimated_tokens or budget.estimated_tokens
-
-        started = time.perf_counter()
-        if self.session_logger:
-            self.session_logger.log_context_pack(pack, workflow_id=pack.task_id)
-            self.session_logger.log(
-                "llm.request",
-                {
-                    "specialist": specialist,
-                    "model": model_name,
-                    "endpoint": self.base_url,
-                    "prompt_token_estimate": pack.token_estimate,
-                    "streaming": True,
-                },
-                f"Specialist request sent to {specialist} (streaming)",
-                workflow_id=pack.task_id,
-            )
-        ledger_call_id = ""
-        if self.action_ledger:
-            ledger_call_id = self.action_ledger.log_model_call_started(specialist, model_name, prompt)
-            self.action_ledger.log_context_preview(
-                _context_preview(pack, self.action_ledger.workspace),
-                model_call_id=ledger_call_id,
-            )
-        try:
-            raw = await self._generate_stream(
-                model_name, "", prompt, on_token, temperature=temp,
-                _estimated_tokens=estimated_tokens,
-                _ledger_call_id=ledger_call_id, _role=specialist,
-            )
-        except Exception as exc:
-            if self.action_ledger:
-                self.action_ledger.log_model_call_finished(
-                    specialist,
-                    model_name,
-                    duration_ms=round((time.perf_counter() - started) * 1000, 2),
-                    call_id=ledger_call_id,
-                    error=f"{type(exc).__name__}: {exc}",
-                )
-            if self.session_logger:
-                self.session_logger.log(
-                    "llm.error",
-                    {"specialist": specialist, "model": model_name, "error": str(exc)},
-                    f"Specialist {specialist} failed",
-                    workflow_id=pack.task_id,
-                )
-            raise
-        if self.session_logger:
-            self.session_logger.log(
-                "llm.response",
-                {
-                    "specialist": specialist,
-                    "model": model_name,
-                    "duration_ms": round((time.perf_counter() - started) * 1000, 2),
-                    "response_chars": len(raw),
-                    "retry_count": 0,
-                },
-                f"Specialist {specialist} returned a streamed response",
-                workflow_id=pack.task_id,
-            )
-        if self.action_ledger:
-            self.action_ledger.log_model_call_finished(
-                specialist, model_name, raw, duration_ms=round((time.perf_counter() - started) * 1000, 2),
-                call_id=ledger_call_id,
-            )
-        return LLMResponse(raw=raw, format="text", model_used=model_name)
-
     def _with_long_term_memory(self, pack: ContextPack, specialist: str) -> ContextPack:
         if not self.session_logger:
             return pack
@@ -1218,6 +986,3 @@ def _short_preview(text: str, limit: int) -> str:
 
 def _validate_local_llm_url(base_url: str) -> None:
     validate_ollama_endpoint(base_url)
-
-
-

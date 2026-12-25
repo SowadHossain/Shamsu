@@ -1191,10 +1191,6 @@ def _relative(path: Path, workspace: Path) -> str:
         return ""
 
 
-def hash_source_text(text: str) -> str:
-    return _hash_text(text)
-
-
 def load_freshness_index(workspace: Path) -> dict[str, Any]:
     path = artifacts_root(workspace) / FRESHNESS_INDEX
     try:
@@ -1205,15 +1201,6 @@ def load_freshness_index(workspace: Path) -> dict[str, Any]:
     if not isinstance(artifacts, dict):
         data["artifacts"] = {}
     return data
-
-
-def mark_artifacts_stale_for_paths(
-    workspace: Path,
-    source_paths: list[str],
-    *,
-    reason: str = "source_changed",
-) -> dict[str, Any]:
-    return _set_artifacts_status_for_paths(workspace, source_paths, FreshnessStatus.STALE, reason=reason)
 
 
 def invalidate_artifacts_for_paths(
@@ -1232,53 +1219,6 @@ def invalidate_artifacts_for_paths(
         observed_hashes=observed_hashes or {},
         source=source,
     )
-
-
-def invalidate_artifacts_if_hash_mismatch(
-    workspace: Path,
-    source_path: str,
-    observed_hash: str,
-    *,
-    source: str = "file.read",
-) -> dict[str, Any]:
-    relative = _normalize_source_path(workspace, source_path)
-    if not relative or not observed_hash:
-        return {"affected": [], "scheduled": []}
-    index = load_freshness_index(workspace)
-    artifacts = index.get("artifacts", {})
-    mismatched: list[str] = []
-    for artifact_path, record in list(artifacts.items()):
-        if relative not in _record_source_paths(record):
-            continue
-        artifact_hash = str((record.get("source_hashes") or {}).get(relative) or "")
-        if artifact_hash and artifact_hash != observed_hash:
-            mismatched.append(str(artifact_path))
-            _record_contradiction(
-                artifacts_root(workspace),
-                artifact_path=str(artifact_path),
-                source_path=relative,
-                artifact_hash=artifact_hash,
-                observed_hash=observed_hash,
-                reason="fresh source read contradicted artifact source hash",
-                source=source,
-            )
-    if not mismatched:
-        return {"affected": [], "scheduled": []}
-    result = invalidate_artifacts_for_paths(
-        workspace,
-        [relative],
-        reason="source_hash_mismatch",
-        observed_hashes={relative: observed_hash},
-        source=source,
-    )
-    result["contradictions"] = mismatched
-    return result
-
-
-def refresh_artifacts_for_paths(workspace: Path, source_paths: list[str] | None = None) -> ArtifactBuildResult:
-    result = build_repository_artifacts(workspace)
-    _clear_regeneration_queue(artifacts_root(workspace), source_paths or [])
-    return result
 
 
 def _write_json_artifact(
@@ -1595,26 +1535,6 @@ def _schedule_regeneration(root: Path, source_paths: list[str], reason: str) -> 
         )
     _write_json(queue_path, queue)
     return items
-
-
-def _clear_regeneration_queue(root: Path, source_paths: list[str]) -> None:
-    queue_path = root / REGENERATION_QUEUE
-    if not queue_path.exists():
-        return
-    if not source_paths:
-        _write_json(queue_path, {"schema_version": SCHEMA_VERSION, "items": []})
-        return
-    normalized = set(source_paths)
-    try:
-        queue = json.loads(queue_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return
-    items = [
-        item
-        for item in queue.get("items", [])
-        if not normalized.intersection(set(item.get("source_paths", [])))
-    ]
-    _write_json(queue_path, {"schema_version": SCHEMA_VERSION, "items": items})
 
 
 def _record_generation_failed(root: Path, exc: Exception) -> None:

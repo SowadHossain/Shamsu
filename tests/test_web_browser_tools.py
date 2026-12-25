@@ -9,8 +9,6 @@ from types import SimpleNamespace
 import pytest
 from rich.console import Console
 
-from shamsu.action_ledger import store
-from shamsu.action_ledger.ledger import start_run
 from shamsu.cli import repl
 from shamsu.session.manager import SessionManager
 from shamsu.tools.browser import BrowserTool
@@ -598,94 +596,6 @@ def test_web_answer_uses_snippet_fallback_when_fetches_empty():
     assert "Dhaka looks warm today" in rendered
     assert "Sources:" in rendered
     assert "- Dhaka Weather" not in rendered.split("Sources:", 1)[0]
-
-
-def test_web_assist_uses_single_followup_fetch_approval(monkeypatch, tmp_path):
-    approvals = []
-
-    class FakeWebTool(WebTool):
-        def __init__(self):
-            super().__init__(approval_func=lambda request: approvals.append(request.description) or True)
-
-        def search_and_fetch(self, query: str, reason: str = "", search_top_k: int = 8, fetch_top_k: int = 4):
-            request = repl.ApprovalRequest(
-                action_type="web_search",
-                description="Search the web and fetch the top results.",
-                risk_level="medium",
-                preview=query,
-            )
-            assert self.approval_manager.ask(request)
-            return WebSearchFetchResult(
-                approved=True,
-                query=query,
-                hits=[
-                    SearchHit("One", "https://example.com/1", "Snippet one"),
-                    SearchHit("Two", "https://example.com/2", "Snippet two"),
-                    SearchHit("Three", "https://example.com/3", "Snippet three"),
-                ],
-                pages=[
-                    WebFetchResult(
-                        approved=True,
-                        url="https://example.com/1",
-                        final_url="https://example.com/1",
-                        title="One",
-                        text="Useful web result content " * 20,
-                        extraction_method="visible_text",
-                    )
-                ],
-                provider="duckduckgo",
-            )
-
-    class FakeLLM:
-        async def run_specialist(self, specialist, pack):
-            assert "Answer only from fetched evidence" in pack.prd_context
-            return type("Response", (), {"raw": "Synthesized answer."})()
-
-    console_file = StringIO()
-    console = Console(file=console_file, force_terminal=False, width=100)
-
-    asyncio.run(repl._run_web_assist("query", console, FakeLLM(), FakeWebTool()))
-
-    assert approvals == ["Search the web and fetch the top results."]
-    assert "Synthesized answer." in console_file.getvalue()
-
-
-def test_pre_routed_web_assist_records_canonical_tool_call(tmp_path):
-    ledger = start_run(tmp_path, "use web search for official docs")
-
-    class FakeWebTool:
-        action_ledger = ledger
-
-        def search_and_fetch(self, query: str, reason: str = ""):
-            return WebSearchFetchResult(
-                approved=True,
-                query=query,
-                hits=[SearchHit("Official", "https://example.com/docs", "Reference")],
-                pages=[WebFetchResult(
-                    approved=True,
-                    url="https://example.com/docs",
-                    final_url="https://example.com/docs",
-                    title="Official",
-                    text="Official documentation evidence " * 20,
-                )],
-                provider="fake",
-            )
-
-    class FakeLLM:
-        async def run_specialist(self, specialist, pack):
-            return SimpleNamespace(raw="Sourced answer.", model_used="fake")
-
-    asyncio.run(
-        repl._run_web_assist(
-            "official docs", Console(record=True), FakeLLM(), FakeWebTool()
-        )
-    )
-
-    records = store.load_tool_calls(tmp_path, ledger.run_id)
-    assert [record["phase"] for record in records] == ["called", "finished"]
-    assert records[0]["tool"] == "web_search"
-    assert records[1]["ok"] is True
-    assert records[1]["data"]["sources"][0]["url"] == "https://example.com/docs"
 
 
 def test_browser_tool_requires_open_before_read(tmp_path):

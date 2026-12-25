@@ -140,51 +140,6 @@ def acceptance_checks_from_criteria(criteria: Sequence[str]) -> tuple[Acceptance
     return tuple(checks)
 
 
-def acceptance_commands_from_criteria(criteria: Sequence[str]) -> tuple[str, ...]:
-    """Compatibility view of extracted acceptance checks as command strings."""
-    return tuple(check.command for check in acceptance_checks_from_criteria(criteria))
-
-
-def default_verify_command(
-    changed_files: list[str],
-    *,
-    stack: str = "",
-    stack_hint: str = "",
-    python_bin: str | None = None,
-    lightweight: bool = False,
-) -> str:
-    """Return the legacy single-command verifier.
-
-    This compatibility wrapper intentionally retains its historical output.
-    New verification flows should use :func:`build_verification_plan`.
-    """
-    stack_l = (stack or "").lower()
-    hint = (stack_hint or "").lower()
-    py_files = [f for f in changed_files if f.endswith(".py")]
-    has_package_json = any(f.endswith("package.json") for f in changed_files)
-    has_requirements = any(f.endswith("requirements.txt") for f in changed_files)
-
-    is_node = has_package_json or "node" in stack_l or "node" in hint or "vite" in stack_l
-    if is_node:
-        # `npm install` in a directory with no package.json exits with
-        # `npm error code ENOENT`, which reads as a broken build rather than as
-        # "the manifest has not been written yet". A Node milestone that had
-        # not reached its package.json failed on this every time, so the
-        # manifest has to exist before npm is worth running at all.
-        if not has_package_json:
-            return ""
-        return "" if lightweight else "npm install && npm run build"
-
-    if py_files or "python" in stack_l or "django" in stack_l or hint in {"python", "django"}:
-        pybin = python_bin or _default_python_bin()
-        if has_requirements:
-            prefix = "" if lightweight else "pip install -r requirements.txt && "
-            return f"{prefix}{pybin} -m py_compile " + " ".join(py_files)
-        if py_files:
-            return f"{pybin} -m py_compile " + " ".join(py_files)
-    return ""
-
-
 def build_verification_plan(
     workspace: Path | str,
     changed_files: Sequence[str],
@@ -273,52 +228,6 @@ def build_verification_plan(
         )
         existing.add(normalized)
     return VerificationPlan(workspace=workspace_path, steps=tuple(steps))
-
-
-def stack_of(changed_files: list[str]) -> str:
-    """Infer a coarse stack label from changed file names."""
-    if any(f.endswith("package.json") for f in changed_files) or any(
-        f.endswith((".ts", ".tsx", ".jsx")) for f in changed_files
-    ):
-        return "node"
-    if any(f.endswith("manage.py") or f.endswith("settings.py") for f in changed_files):
-        return "django"
-    if any(f.endswith((".py", "requirements.txt")) for f in changed_files):
-        return "python"
-    if any(f.endswith("Cargo.toml") or f.endswith(".rs") for f in changed_files):
-        return "rust"
-    if any(f.endswith("go.mod") or f.endswith(".go") for f in changed_files):
-        return "go"
-    return ""
-
-
-def verify_only(
-    workspace: Path | str,
-    changed_files: list[str],
-    *,
-    command_runner: CommandRunnerLike | None = None,
-    stack: str = "",
-    stack_hint: str = "",
-    lightweight: bool = True,
-    session_logger: SessionLogger | None = None,
-    acceptance_commands: Sequence[str | AcceptanceCheck] = (),
-) -> VerifyOutcome:
-    """Execute the discovered plan once without asking the model to repair it."""
-    workspace_path = Path(workspace).resolve()
-    plan = build_verification_plan(
-        workspace_path,
-        changed_files,
-        stack=stack,
-        stack_hint=stack_hint,
-        lightweight=lightweight,
-        acceptance_commands=acceptance_commands,
-    )
-    if not plan.steps:
-        return _unverifiable_outcome()
-
-    runner = command_runner or _default_runner(workspace_path, session_logger)
-    results, failed_step = _execute_plan(plan, runner, session_logger)
-    return _outcome_from_results(plan, results, failed_step)
 
 
 def verify_and_repair(
@@ -1097,15 +1006,6 @@ def _django_is_checkable(project_root: Path) -> bool:
         if not re.search(rf"^\s*class\s+{re.escape(model_name)}\b", models_source, re.MULTILINE):
             return False
     return True
-
-
-def _django_settings_exist(project_root: Path) -> bool:
-    """Backward-compatible name for the settings-only half of the check."""
-    return _django_settings_path(project_root) is not None or not _SETTINGS_MODULE_RE.search(
-        (project_root / "manage.py").read_text(encoding="utf-8", errors="replace")
-        if (project_root / "manage.py").is_file()
-        else ""
-    )
 
 
 def _has_python_tests(project_root: Path) -> bool:

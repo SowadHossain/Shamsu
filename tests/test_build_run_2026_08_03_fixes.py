@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from shamsu.routing.operations import _operation_kind, _route_for_kind
 from shamsu.tools.agent_tools import AgentToolRegistry, _gutting_overwrite
 from shamsu.verify import semantic
 
@@ -123,38 +122,6 @@ def test_a_file_that_declared_nothing_is_not_protected(tmp_path: Path):
 
 
 # ── routing: a write is never a web search ────────────────────────────────
-
-
-def test_dictating_markup_does_not_read_as_a_web_search():
-    """"browse" came from browse.html and "current" from "Current bid:", so a
-    prompt whose whole job was to write a file went to web search."""
-    kind = _operation_kind("rewrite templates/browse.html with a card showing current bid")
-
-    assert kind == "mutation"
-
-
-def test_a_real_web_search_still_routes_to_web():
-    assert _operation_kind("search the web for the latest django release notes") == "web"
-
-
-def test_rewrite_and_friends_count_as_mutations():
-    for verb in ("rewrite", "overwrite", "replace", "append"):
-        assert _operation_kind(f"{verb} core/views.py so it has three views") == "mutation"
-
-
-def test_a_mutation_is_never_dispatched_to_web():
-    """The invariant is the negative: a write must never become a web search.
-
-    Which write route it takes depends on whether the clause names a file -
-    a named target goes straight to file.write, an unnamed one to the agent
-    loop that can find it. Both are writes; neither is web.
-    """
-    assert _route_for_kind("mutation", "web", "rewrite core/views.py") == "file.write"
-    assert _route_for_kind("mutation", "web") == "agent-chat"
-
-
-def test_a_question_can_still_be_dispatched_to_web():
-    assert _route_for_kind("answer", "web") == "web"
 
 
 # ── templates are code ────────────────────────────────────────────────────

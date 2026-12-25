@@ -25,8 +25,6 @@ from shamsu.safety.sandbox import Sandbox
 SCHEMA_VERSION = 1
 EXECUTIONS_DIRNAME = "prd-executions"
 COMPLETED_STATUSES = {"implemented", "verified"}
-MAX_MODEL_PREFLIGHT_LIST_ITEMS = 24
-
 _BASE_ALLOWED_TOOLS = {
     "append_file",
     "file_info",
@@ -46,32 +44,6 @@ _SKILL_TOOL_HINTS = {
     "sql-databases": {"run_command"},
     "mcp-tools": {"mcp:*"},
 }
-
-MODEL_PREFLIGHT_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "milestone_id": {"type": "string"},
-        "requirement_ids": {"type": "array", "items": {"type": "string"}},
-        "active_skills": {"type": "array", "items": {"type": "string"}},
-        "expected_files": {"type": "array", "items": {"type": "string"}},
-        "allowed_tools": {"type": "array", "items": {"type": "string"}},
-        "verifier": {"type": "string"},
-        "context_focus": {"type": "array", "items": {"type": "string"}},
-        "implementation_steps": {"type": "array", "items": {"type": "string"}},
-        "risk_flags": {"type": "array", "items": {"type": "string"}},
-        "blocker_question": {"type": "string"},
-        "notes": {"type": "string"},
-    },
-    "required": [
-        "milestone_id",
-        "requirement_ids",
-        "active_skills",
-        "expected_files",
-        "allowed_tools",
-        "verifier",
-    ],
-}
-
 
 def initialize_prd_execution(
     workspace: Path,
@@ -115,36 +87,12 @@ def prd_execution_root(
     return Sandbox(workspace).validate(Path(".shamsu") / EXECUTIONS_DIRNAME / safe_hash)
 
 
-def attach_task_id(root: Path, state: dict[str, Any], task_id: str) -> dict[str, Any]:
-    updated = dict(state)
-    updated["task_id"] = task_id
-    updated["updated_at"] = _now()
-    _write_json(root / "state.json", updated)
-    return updated
-
-
-def milestone_lines_from_state(state: dict[str, Any]) -> list[str]:
-    return [
-        _milestone_line(milestone)
-        for milestone in state.get("milestones", [])
-        if isinstance(milestone, dict)
-    ]
-
-
 def first_incomplete_milestone_index(state: dict[str, Any]) -> int:
     milestones = [item for item in state.get("milestones", []) if isinstance(item, dict)]
     for index, milestone in enumerate(milestones):
         if str(milestone.get("status", "pending")) not in COMPLETED_STATUSES:
             return index
     return len(milestones)
-
-
-def load_milestone_preflight(root: Path, milestone_id: str) -> dict[str, Any]:
-    return _read_json(root / "preflight" / f"{milestone_id}.json") or {}
-
-
-def model_preflight_schema() -> dict[str, Any]:
-    return json.loads(json.dumps(MODEL_PREFLIGHT_SCHEMA))
 
 
 def stack_profile_for_contract(contract: PRDContract) -> dict[str, Any]:
@@ -171,189 +119,6 @@ def stack_profile_for_contract(contract: PRDContract) -> dict[str, Any]:
         "database": selected.get("database", ""),
         "locked": True,
     }
-
-
-def validate_model_preflight(
-    deterministic: dict[str, Any],
-    candidate: Any,
-) -> tuple[dict[str, Any], list[str]]:
-    """Validate and merge a model preflight without letting it rewrite ledger truth."""
-    fallback = _with_preflight_meta(
-        deterministic,
-        source="deterministic_fallback",
-        validation_errors=[],
-    )
-    errors: list[str] = []
-    if not isinstance(candidate, dict):
-        return fallback | {"validation_errors": ["model preflight was not a JSON object"]}, [
-            "model preflight was not a JSON object"
-        ]
-
-    milestone_id = str(deterministic.get("milestone_id") or "")
-    if str(candidate.get("milestone_id") or "") != milestone_id:
-        errors.append("milestone_id did not match the compiled milestone")
-
-    required_ids = _unique_strings(deterministic.get("requirement_ids") or [])
-    candidate_ids = _unique_strings(candidate.get("requirement_ids") or [])
-    if set(candidate_ids) != set(required_ids):
-        errors.append("requirement_ids did not match the compiled ledger")
-
-    base_skills = _unique_strings(deterministic.get("active_skills") or [])
-    skills = _candidate_subset(candidate.get("active_skills"), base_skills, "active_skills", errors)
-    if not skills:
-        skills = base_skills
-    elif "developer" in base_skills and "developer" not in skills:
-        skills = ["developer", *skills]
-
-    base_tools = _unique_strings(deterministic.get("allowed_tools") or [])
-    tools = _candidate_subset(candidate.get("allowed_tools"), base_tools, "allowed_tools", errors)
-    if not tools:
-        tools = base_tools
-
-    expected_files = _merged_expected_files(
-        deterministic.get("expected_files") or [],
-        candidate.get("expected_files") or [],
-        errors,
-    )
-
-    if errors:
-        return _with_preflight_meta(deterministic, source="deterministic_fallback", validation_errors=errors), errors
-
-    effective = dict(deterministic)
-    effective.update(
-        {
-            "preflight_source": "model",
-            "requirement_ids": required_ids,
-            "active_skills": skills,
-            "expected_files": expected_files,
-            "allowed_tools": tools,
-            "verifier": _safe_model_text(candidate.get("verifier"), 160)
-            or str(deterministic.get("verifier") or ""),
-            "context_focus": _safe_text_list(candidate.get("context_focus"), limit=12, max_chars=160),
-            "implementation_steps": _safe_text_list(
-                candidate.get("implementation_steps"), limit=8, max_chars=180
-            ),
-            "risk_flags": _safe_text_list(candidate.get("risk_flags"), limit=8, max_chars=160),
-            "blocker_question": _safe_model_text(candidate.get("blocker_question"), 240),
-            "notes": _safe_model_text(candidate.get("notes"), 400),
-            "validation_errors": [],
-        }
-    )
-    return effective, []
-
-
-def record_milestone_preflight(
-    root: Path,
-    state: dict[str, Any],
-    milestone_id: str,
-    preflight: dict[str, Any],
-    *,
-    validation_errors: list[str] | tuple[str, ...] = (),
-) -> dict[str, Any]:
-    source = str(preflight.get("preflight_source") or "deterministic")
-    record = {
-        "at": _now(),
-        "milestone_id": milestone_id,
-        "source": source,
-        "accepted": source == "model",
-        "validation_errors": _unique_strings(validation_errors),
-        "active_skills": _unique_strings(preflight.get("active_skills") or []),
-        "expected_files": _unique_strings(preflight.get("expected_files") or []),
-        "allowed_tools": _unique_strings(preflight.get("allowed_tools") or []),
-        "verifier": str(preflight.get("verifier") or ""),
-        "context_focus": _unique_strings(preflight.get("context_focus") or []),
-        "implementation_steps": _unique_strings(preflight.get("implementation_steps") or []),
-        "risk_flags": _unique_strings(preflight.get("risk_flags") or []),
-        "blocker_question": str(preflight.get("blocker_question") or "")[:240],
-        "notes": str(preflight.get("notes") or "")[:400],
-    }
-    updated = dict(state)
-    records = list(updated.get("preflight_decisions") or [])
-    records.append(record)
-    updated["preflight_decisions"] = records
-    updated["updated_at"] = _now()
-    _write_json(root / "state.json", updated)
-    _write_json(root / "preflight" / f"{milestone_id}.effective.json", preflight)
-    _append_jsonl(root / "preflight-decisions.jsonl", record)
-    return updated
-
-
-def _with_preflight_meta(
-    preflight: dict[str, Any],
-    *,
-    source: str,
-    validation_errors: list[str],
-) -> dict[str, Any]:
-    updated = dict(preflight)
-    updated["preflight_source"] = source
-    updated["validation_errors"] = list(validation_errors)
-    return updated
-
-
-def _candidate_subset(
-    values: Any,
-    allowed: list[str],
-    field_name: str,
-    errors: list[str],
-) -> list[str]:
-    if values is None:
-        return []
-    if not isinstance(values, list):
-        errors.append(f"{field_name} was not a list")
-        return []
-    selected = _unique_strings(values)[:MAX_MODEL_PREFLIGHT_LIST_ITEMS]
-    disallowed = [item for item in selected if item not in set(allowed)]
-    if disallowed:
-        errors.append(f"{field_name} contained values outside the compiled allowlist")
-        return []
-    return selected
-
-
-def _merged_expected_files(base_values: Any, candidate_values: Any, errors: list[str]) -> list[str]:
-    base = [_safe_relative_file(path) for path in _unique_strings(base_values or [])]
-    base = [path for path in base if path]
-    if not isinstance(candidate_values, list):
-        errors.append("expected_files was not a list")
-        return base
-    candidate: list[str] = []
-    for value in candidate_values[:MAX_MODEL_PREFLIGHT_LIST_ITEMS]:
-        path = _safe_relative_file(str(value))
-        if not path:
-            errors.append("expected_files contained an unsafe relative path")
-            return base
-        candidate.append(path)
-    return list(dict.fromkeys([*base, *candidate]))[:MAX_MODEL_PREFLIGHT_LIST_ITEMS]
-
-
-def _safe_relative_file(path: str) -> str:
-    cleaned = str(path or "").strip().replace("\\", "/")
-    unsafe = set("\r\n;&|<>`$\"'")
-    if not cleaned or any(char in unsafe or char.isspace() for char in cleaned):
-        return ""
-    if cleaned.startswith("/") or ":" in cleaned:
-        return ""
-    parts = cleaned.split("/")
-    if any(part in {"", ".", ".."} for part in parts):
-        return ""
-    if cleaned.endswith("/"):
-        return ""
-    return cleaned
-
-
-def _safe_text_list(values: Any, *, limit: int, max_chars: int) -> list[str]:
-    if not isinstance(values, list):
-        return []
-    result: list[str] = []
-    for value in values[:limit]:
-        text = _safe_model_text(value, max_chars)
-        if text:
-            result.append(text)
-    return list(dict.fromkeys(result))
-
-
-def _safe_model_text(value: Any, max_chars: int) -> str:
-    text = " ".join(str(value or "").split())
-    return text[:max_chars]
 
 
 def mark_milestone_running(root: Path, state: dict[str, Any], milestone_id: str) -> dict[str, Any]:
@@ -523,82 +288,6 @@ def record_milestone_rollback(
     _write_json(root / "state.json", updated)
     _append_jsonl(root / "rollbacks.jsonl", rollback_record)
     return updated
-
-
-def block_milestone(
-    root: Path,
-    state: dict[str, Any],
-    milestone_id: str,
-    reason: str,
-) -> dict[str, Any]:
-    updated = _with_milestone_status(state, milestone_id, "blocked", message=reason)
-    blocker = {"at": _now(), "milestone_id": milestone_id, "reason": reason[:1000]}
-    updated["blockers"] = [*list(updated.get("blockers") or []), blocker]
-    updated["current_milestone_id"] = milestone_id
-    updated["status"] = "blocked"
-    updated["updated_at"] = _now()
-    _write_json(root / "state.json", updated)
-    _append_jsonl(root / "blockers.jsonl", blocker)
-    return updated
-
-
-def render_preflight_context(preflight: dict[str, Any]) -> str:
-    if not preflight:
-        return ""
-    stack_profile = preflight.get("stack_profile") if isinstance(preflight, dict) else {}
-    stack_line = ""
-    if isinstance(stack_profile, dict) and stack_profile:
-        selected = stack_profile.get("selected_blueprints") or {}
-        if isinstance(selected, dict):
-            stack_line = "; ".join(
-                f"{slot}={value}"
-                for slot, value in selected.items()
-                if str(value).strip()
-            )
-        required_stack = ", ".join(str(item) for item in stack_profile.get("required_stack") or [])
-        if required_stack:
-            stack_line = f"{stack_line}; required_stack={required_stack}" if stack_line else f"required_stack={required_stack}"
-    lines = [
-        "## Milestone Preflight",
-        f"Milestone: {preflight.get('milestone_id', '')} - {preflight.get('title', '')}",
-        f"Project root: {preflight.get('project_root') or '.'}",
-        f"Preflight source: {preflight.get('preflight_source') or 'deterministic'}",
-        "Requirement IDs: " + ", ".join(preflight.get("requirement_ids") or []),
-        "Active skills: " + ", ".join(preflight.get("active_skills") or []),
-        "Expected files: " + ", ".join(preflight.get("expected_files") or []),
-        f"Verifier: {preflight.get('verifier') or 'not selected'}",
-        f"Attempt budget: {preflight.get('attempt_budget', 2)}",
-        "",
-        "Requirements for this milestone:",
-    ]
-    if stack_line:
-        lines.insert(4, f"Stack lock: {stack_line}")
-    for requirement in list(preflight.get("requirements") or [])[:12]:
-        lines.append(f"- {requirement.get('id')}: {requirement.get('text')}")
-    context_focus = list(preflight.get("context_focus") or [])[:8]
-    if context_focus:
-        lines.extend(["", "Context focus:"])
-        lines.extend(f"- {item}" for item in context_focus)
-    implementation_steps = list(preflight.get("implementation_steps") or [])[:8]
-    if implementation_steps:
-        lines.extend(["", "Implementation plan:"])
-        lines.extend(f"{index}. {item}" for index, item in enumerate(implementation_steps, start=1))
-    risk_flags = list(preflight.get("risk_flags") or [])[:6]
-    if risk_flags:
-        lines.extend(["", "Risk flags:"])
-        lines.extend(f"- {item}" for item in risk_flags)
-    blocker_question = str(preflight.get("blocker_question") or "").strip()
-    if blocker_question:
-        lines.extend(["", f"Potential blocker: {blocker_question}"])
-    lines.extend(
-        [
-            "",
-            "Preserve the stack lock across every file and command. Do not introduce a different backend, frontend, database, ORM, or verifier unless the PRD stack profile explicitly names it.",
-            "Use only the context and tools needed for these requirement IDs.",
-            "Checkpoint evidence must come from files changed, commands run, or a blocker.",
-        ]
-    )
-    return "\n".join(lines)
 
 
 def _write_preflights(
@@ -923,15 +612,6 @@ def _unique_strings(values: Any) -> list[str]:
     if not isinstance(values, (list, tuple, set)):
         return []
     return list(dict.fromkeys(str(value) for value in values if str(value)))
-
-
-def _milestone_line(milestone: dict[str, Any]) -> str:
-    requirement_ids = list(milestone.get("requirement_ids") or [])
-    requirement_preview = ", ".join(str(item) for item in requirement_ids[:8])
-    if len(requirement_ids) > 8:
-        requirement_preview += f", +{len(requirement_ids) - 8} more"
-    suffix = f" [{requirement_preview}]" if requirement_preview else ""
-    return f"{milestone.get('id', '')}: {milestone.get('title', '')}{suffix}"
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:

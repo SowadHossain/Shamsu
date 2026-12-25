@@ -155,13 +155,6 @@ class TaskmasterService:
     def last_prd_info(self) -> dict[str, Any]:
         return self._read_json(self._prd_cache_path())
 
-    def prd_changed(self, prd_path: Path) -> bool:
-        resolved = Path(prd_path).resolve()
-        cache = self._read_json(self._prd_cache_path())
-        if cache.get("prd_path") != str(resolved):
-            return True
-        return cache.get("sha256") != _sha256_file(resolved)
-
     # -- task queue -----------------------------------------------------------------
 
     def list_tasks(self, status: str | None = None) -> dict[str, Any]:

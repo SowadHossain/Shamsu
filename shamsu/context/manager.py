@@ -28,9 +28,6 @@ from shamsu.types import ContextPack, SearchResult
 # Compact when used tokens exceed this fraction of the usable window.
 _DEFAULT_COMPACT_THRESHOLD = 0.80
 
-_CALIBRATION_FILENAME = "context_calibration.json"
-
-
 # ── Budget result ──────────────────────────────────────────────────────────────
 
 @dataclass

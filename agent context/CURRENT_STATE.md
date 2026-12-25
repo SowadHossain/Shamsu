@@ -10,7 +10,7 @@
 >
 > | Since 2026-07-21 | Read |
 > |---|---|
-> | **SIMPLE MODE is the default** — plain Ollama chat plus a tool roster, no router/planner/phase objects. Legacy routing is behind `SHAMSU_LEGACY_ROUTING=1`, so most of the routing analysis below describes a path that no longer runs by default. | `shamsu/agents/simple_chat.py` |
+> | **SIMPLE MODE is the only mode** — plain Ollama chat plus a tool roster, no router/planner/phase objects. The old routing was removed on 2026-12-26, so most of the routing analysis below describes code that is gone. | `shamsu/agents/simple_chat.py` |
 > | **The smallcode adoption arc (A–H)** — ground-truth token accounting, thinking budget, patch-first editing, payload elision, context meter, per-category budgets, `@file` expansion, a model-written scratchpad. | `SMALLCODE_IMPLEMENTATION_PLAN.md` |
 > | **The tool roster grew 7 → 19**, hybrid search replaced a literal-substring grep, and two-stage tool routing was adopted (context-gated). | `SMALLCODE_TOOL_COMPARISON.md` |
 > | **Context/truncation work** — 13 bugs fixed; of the 3 left open there, the prose-nudge false positive and Ollama's `n_keep` were closed on 2026-08-19, leaving the `repl.py` split. | `CONTEXT_AND_TRUNCATION_PLAN.md` |
@@ -23,8 +23,8 @@
 > * *"Lint: passes"* — was **false** as of 2026-08-19 morning (11 ruff
 >   errors). Fixed the same day; it passes again, but the line had been
 >   asserting something nobody had checked in weeks.
-> * *"Codebase: 202 modules"* — stale. `shamsu/cli/repl.py` alone is now
->   ~19,000 lines and is the open blocker on removing the legacy tree.
+> * *"Codebase: 202 modules"* — stale. The legacy tree was removed on 2026-12-26:
+>   310 modules now, and `shamsu/cli/repl.py` went from ~20,400 lines to ~7,400.
 >
 > **What is NOT verified, and matters most:** every context/budget number in
 > the smallcode work is measured against a *scripted* client. There has been no

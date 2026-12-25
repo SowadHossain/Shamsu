@@ -46,7 +46,6 @@ SCOPED = "Create notes.md with a summary. Do not modify any other files."
 
 @pytest.fixture(autouse=True)
 def _default_mode(monkeypatch):
-    monkeypatch.delenv("SHAMSU_LEGACY_ROUTING", raising=False)
     monkeypatch.setattr("shamsu.agents.chat_loop._default_ollama_client", lambda *a, **k: object())
     monkeypatch.setattr(SimpleChatLoop, "_refresh_code_graph", lambda self: None)
     monkeypatch.setattr(SimpleChatLoop, "_warn_if_spilled_to_ram", lambda self: None)

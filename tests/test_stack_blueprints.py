@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 from shamsu.prd.contract import PRDContract
-from shamsu.prd.requirements import _architecture_expected_files_for_milestone
 from shamsu.registry.blueprints import (
-    blueprint_by_id,
     resolve_blueprints,
     runtime_file_paths_for_contract,
     runtime_plan_for_contract,
@@ -90,26 +88,6 @@ def test_web_only_frontend_layer_uses_suggested_blueprint_without_mutating_stack
     assert resolution.selected["database"].id == "postgres"
     assert contract.required_stack == ["node", "postgres"]
     assert any("Frontend layer is required" in item for item in resolution.assumptions)
-
-
-def test_selected_blueprint_paths_match_the_compiled_expected_file_path():
-    contract = PRDContract(title="Course Desk", stack_hint="django", required_stack=["django"])
-    django = resolve_blueprints(contract).selected["backend"]
-
-    expected_model_path = django.path_for("models")
-    milestone_paths = _architecture_expected_files_for_milestone("M-001", contract)
-
-    assert expected_model_path == "backend/core/models.py"
-    assert expected_model_path in milestone_paths
-
-
-def test_folder_map_is_not_a_manifest():
-    react = blueprint_by_id("react-vite")
-    assert react is not None
-
-    assert "app" in react.folder_map
-    assert react.path_for("app") == "frontend/src/App.tsx"
-    assert "frontend/src/App.tsx" not in react.config_paths()
 
 
 def test_selecting_postgres_produces_compose_and_env_without_sqlite():

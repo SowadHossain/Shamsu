@@ -386,7 +386,6 @@ class _ScriptedClient:
 @pytest.fixture
 def runner_env(tmp_path, monkeypatch):
     monkeypatch.setenv("SHAMSU_HOME", str(tmp_path / "home"))
-    monkeypatch.delenv("SHAMSU_LEGACY_ROUTING", raising=False)
     from shamsu.session.manager import SessionManager
 
     workspace = tmp_path / "project"

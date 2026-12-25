@@ -12,6 +12,21 @@ from shamsu.safety.approval_context import get_approval_override
 from shamsu.types import ApprovalRequest
 
 
+class _AnsweringClient:
+    """A model that answers in one go, without tools."""
+
+    async def chat(self, **kwargs):
+        return {"message": {"content": "You are in the demo folder.", "tool_calls": []}}
+
+
+@pytest.fixture
+def answering_model(monkeypatch):
+    monkeypatch.setattr(
+        "shamsu.agents.chat_loop._default_ollama_client",
+        lambda *args, **kwargs: _AnsweringClient(),
+    )
+
+
 def test_parse_run_command_contract():
     args = parse_args(
         [
@@ -99,16 +114,16 @@ def test_dry_run_approval_policy_always_denies_and_preserves_full_preview():
 
 
 @pytest.mark.asyncio
-async def test_headless_runner_uses_real_dispatch_and_writes_complete_artifacts(tmp_path: Path):
+async def test_headless_runner_uses_real_dispatch_and_writes_complete_artifacts(
+    tmp_path: Path, answering_model
+):
     result = await run_prompt(tmp_path, "what folder are you in?")
 
     assert result.status == "success"
-    assert result.route == "workspace.location"
-    assert str(tmp_path.resolve()) in result.final_response
+    assert "You are in the demo folder." in result.final_response
     assert result.run_id
     assert result.session_id
     assert result.turn_id
-    assert "workspace.location" in result.operations
     assert result.changed_files == []
     assert result.artifact_integrity["manifest"] is True
     assert result.artifact_integrity["events"] is True
@@ -121,7 +136,6 @@ async def test_headless_runner_uses_real_dispatch_and_writes_complete_artifacts(
     assert result.artifact_integrity["final_output"] is True
     assert result.artifact_integrity["summary"] is True
     assert result.run_validation["ok"] is True
-    assert result.run_validation["counts"]["decisions"] == 1
 
     manifest = json.loads(Path(result.artifacts["manifest"]).read_text(encoding="utf-8"))
     assert manifest["status"] == "success"
@@ -146,37 +160,11 @@ async def test_headless_runner_reports_a_request_timeout(tmp_path: Path, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_agent_model_timeout_is_a_timed_out_run(tmp_path: Path, monkeypatch):
-    import shamsu.cli.repl as repl
-    from shamsu.agents.chat_loop import AgentLoopResult
-
-    class TimedOutAgent:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def run(self, _prompt):
-            return AgentLoopResult(
-                final="The model timed out.",
-                stopped=True,
-                timeout_category="llm_no_first_token_timeout",
-            )
-
-    monkeypatch.setattr(repl, "AgentChatLoop", TimedOutAgent)
-
-    result = await run_prompt(tmp_path, "Create timed-out.txt with hello", approval="allow")
-
-    assert result.status == "timed_out"
-    assert result.contract["ok"] is True
-    assert result.changed_files == []
-
-
-@pytest.mark.asyncio
-async def test_summary_indexes_route_tools_context_and_output(tmp_path: Path):
+async def test_summary_indexes_tools_context_and_output(tmp_path: Path, answering_model):
     result = await run_prompt(tmp_path, "what folder are you in?")
 
     summary = json.loads(Path(result.artifacts["summary"]).read_text(encoding="utf-8"))
 
-    assert summary["route"] == "workspace.location"
     assert summary["tools"] == []
     assert summary["changed_files"] == []
     assert summary["artifacts"]["attachments"] == ".evidence/attachments/"

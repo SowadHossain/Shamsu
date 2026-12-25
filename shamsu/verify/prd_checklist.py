@@ -47,16 +47,6 @@ def build_prd_checklist(contract: Any, target_dir: Path | str) -> list[Checklist
     return [ChecklistItem(text, _appears(text, source)) for text in criteria]
 
 
-def render_checklist(items: list[ChecklistItem]) -> str:
-    if not items:
-        return ""
-    lines = ["PRD requirements (heuristic, NOT verified - confirm manually):"]
-    for item in items:
-        mark = "~" if item.found_in_code else " "
-        lines.append(f"  [{mark}] {item.requirement}")
-    return "\n".join(lines)
-
-
 def _read_source(target: Path) -> str:
     if not target.is_dir():
         return ""

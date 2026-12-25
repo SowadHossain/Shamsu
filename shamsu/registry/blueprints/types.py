@@ -16,9 +16,6 @@ class StackBlueprint:
     verify: tuple[str, ...] = ()
     description: str = ""
 
-    def path_for(self, kind: str) -> str:
-        return _under_root(self.root, self.folder_map[kind])
-
     def config_paths(self) -> tuple[str, ...]:
         return tuple(_under_root(self.root, path) for path in self.config_files)
 

@@ -71,7 +71,6 @@ def standalone(tmp_path):
     env = {**os.environ, "SHAMSU_HOME": str(tmp_path / "home"), "SHAMSU_WORKSPACE_ROOT": str(projects),
            "SHAMSU_OLLAMA_BASE_URL": f"http://127.0.0.1:{model_server.server_port}",
            "SHAMSU_MODEL": "qwen2.5-coder:3b-instruct", "PYTHONUTF8": "1"}
-    env.pop("SHAMSU_LEGACY_ROUTING", None)
     log = (tmp_path / "service.log").open("w", encoding="utf-8")
     process = subprocess.Popen(
         [sys.executable, "-m", "shamsu.webui", "--port", str(port)], env=env,

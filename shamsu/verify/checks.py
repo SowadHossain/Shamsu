@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from urllib.parse import urlparse
 
 from shamsu.tools.executor import CommandRunner
 
@@ -129,8 +128,3 @@ def _react_prop_in_text(prop: str, value: str, content: str) -> bool:
         or f"{prop}={{'{value}'}}" in content
         or f'{prop}={{{repr(value)}}}' in content
     )
-
-
-def is_local_url(url: str) -> bool:
-    host = urlparse(url).hostname
-    return host in {"localhost", "127.0.0.1", "::1"}

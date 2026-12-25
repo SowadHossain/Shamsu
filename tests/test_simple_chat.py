@@ -25,7 +25,6 @@ from shamsu.agents.simple_chat import (
     make_approval_func,
     normalize_arguments,
     workspace_files,
-    simple_mode_enabled,
 )
 from shamsu.agents.simple_prompt import build_instruction, simple_system_prompt
 from shamsu.tools.agent_tools import AgentToolRegistry
@@ -63,8 +62,6 @@ def _tool(name: str, **arguments) -> dict:
             "tool_calls": [{"function": {"name": name, "arguments": arguments}}],
         }
     }
-
-
 
 
 def _named_tool(tool: str, arguments: dict) -> dict:
@@ -548,30 +545,7 @@ def test_build_seeds_one_instruction_rather_than_a_second_orchestrator():
     assert "continue" in text.lower()
 
 
-def test_simple_mode_is_the_default_and_legacy_is_opt_in(monkeypatch):
-    monkeypatch.delenv("SHAMSU_LEGACY_ROUTING", raising=False)
-    assert simple_mode_enabled()
-
-    monkeypatch.setenv("SHAMSU_LEGACY_ROUTING", "1")
-    assert not simple_mode_enabled()
-
-
 # --- REPL wiring --------------------------------------------------------
-
-
-def test_simple_mode_short_circuits_the_router(monkeypatch):
-    """Nothing above the simple loop may run: no orchestrator, no PRD-plan
-    sniffing, no 27-branch route table."""
-    import inspect
-
-    import shamsu.cli.repl as repl
-
-    source = inspect.getsource(repl._handle_request)
-    head = source.split("AgentOrchestrator")[0]
-
-    assert "_legacy_routing_enabled" in head
-    assert "_run_simple_chat" in head
-    assert head.index("_run_simple_chat") < head.index("agent_result") if "agent_result" in head else True
 
 
 def test_build_seeds_the_instruction_only_for_a_real_file(tmp_path):
@@ -2607,7 +2581,7 @@ def test_a_stopped_turn_does_not_teach_the_next_one_to_stop(tmp_path):
 
 
 def _route_probe(monkeypatch):
-    """Record which loop a dispatch reaches, without running either."""
+    """Record the requests a dispatch sends to the loop, without running it."""
     import shamsu.cli.repl as repl
 
     taken: list[tuple[str, str]] = []
@@ -2615,17 +2589,11 @@ def _route_probe(monkeypatch):
     async def fake_simple(user_input, workspace, console, session_logger=None, **kwargs):
         taken.append(("simple", str(user_input)))
 
-    async def fake_legacy(*args, **kwargs):
-        taken.append(("legacy", str(args[0]) if args else ""))
-        return None
-
     monkeypatch.setattr(repl, "_run_simple_chat", fake_simple)
-    monkeypatch.setattr(repl, "_run_agent_chat", fake_legacy)
     return repl, taken
 
 
 def test_proceeding_with_a_plan_stays_in_simple_mode(tmp_path, monkeypatch):
-    monkeypatch.delenv("SHAMSU_LEGACY_ROUTING", raising=False)
     repl, taken = _route_probe(monkeypatch)
 
     pending = {
@@ -2643,7 +2611,6 @@ def test_proceeding_with_a_plan_stays_in_simple_mode(tmp_path, monkeypatch):
 
 def test_a_pending_prd_plan_stays_in_simple_mode(tmp_path, monkeypatch):
     """This is the exact route that poisoned a live session."""
-    monkeypatch.delenv("SHAMSU_LEGACY_ROUTING", raising=False)
     repl, taken = _route_probe(monkeypatch)
 
     pending = {"created_from_prompt": "build the product from SPEC.md", "prd_path": "SPEC.md"}
@@ -2656,7 +2623,6 @@ def test_a_pending_prd_plan_stays_in_simple_mode(tmp_path, monkeypatch):
 
 
 def test_resuming_a_paused_plan_stays_in_simple_mode(tmp_path, monkeypatch):
-    monkeypatch.delenv("SHAMSU_LEGACY_ROUTING", raising=False)
     repl, taken = _route_probe(monkeypatch)
 
     paused = {
@@ -2675,84 +2641,6 @@ def test_resuming_a_paused_plan_stays_in_simple_mode(tmp_path, monkeypatch):
     assert "step one" not in instruction, "already-done steps were replayed"
 
 
-def test_legacy_routing_still_reaches_the_old_loop(tmp_path, monkeypatch):
-    """The escape hatch must keep working, or the pinned suite is testing nothing."""
-    monkeypatch.setenv("SHAMSU_LEGACY_ROUTING", "1")
-    repl, taken = _route_probe(monkeypatch)
-
-    pending = {"created_from_prompt": "build it", "prd_path": "SPEC.md"}
-    try:
-        asyncio.run(
-            repl._execute_pending_prd_plan(pending, "yes", tmp_path, repl.Console(), None)
-        )
-    except Exception:
-        pass  # the legacy path needs far more scaffolding; reaching it is the point
-
-    assert "simple" not in [where for where, _ in taken]
-
-
-def test_no_slash_command_can_reach_the_legacy_loop_unguarded():
-    """A structural check, so a new handler cannot quietly reopen the hole.
-
-    Walks repl.py's call graph from every handler main() dispatches and fails if
-    one reaches `_run_agent_chat` without a `_legacy_routing_enabled` guard on
-    the way.
-    """
-    import ast
-    import collections
-    from pathlib import Path as _Path
-
-    import shamsu.cli.repl as repl
-
-    source = _Path(repl.__file__).read_text(encoding="utf-8", errors="replace")
-    tree = ast.parse(source)
-    functions = {
-        node.name: node
-        for node in tree.body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    }
-
-    def calls(node):
-        found = set()
-        for child in ast.walk(node):
-            if isinstance(child, ast.Call):
-                target = child.func
-                name = (
-                    target.id
-                    if isinstance(target, ast.Name)
-                    else target.attr if isinstance(target, ast.Attribute) else None
-                )
-                if name in functions:
-                    found.add(name)
-        return found
-
-    guarded = {
-        name
-        for name, node in functions.items()
-        if "_legacy_routing_enabled" in calls(node)
-    }
-    edges = {name: calls(node) for name, node in functions.items()}
-
-    unguarded = []
-    for handler in sorted(calls(functions["main"])):
-        if handler in guarded:
-            continue
-        queue = collections.deque([(handler, [handler])])
-        seen = {handler}
-        while queue:
-            current, path = queue.popleft()
-            for target in sorted(edges.get(current, ())):
-                if target == "_run_agent_chat":
-                    unguarded.append(" -> ".join(path + [target]))
-                    queue.clear()
-                    break
-                if target not in seen and target not in guarded:
-                    seen.add(target)
-                    queue.append((target, path + [target]))
-
-    assert not unguarded, "unguarded routes into the legacy loop:\n" + "\n".join(unguarded)
-
-
 # --- remote control must speak the same vocabulary -----------------------
 # Telegram resumes the LATEST session in the workspace - normally the one the
 # desktop REPL is sitting in - and it wrote no chat log of its own, so a legacy
@@ -2760,7 +2648,6 @@ def test_no_slash_command_can_reach_the_legacy_loop_unguarded():
 
 
 def test_a_telegram_message_runs_the_same_loop_as_the_desktop(tmp_path, monkeypatch):
-    monkeypatch.delenv("SHAMSU_LEGACY_ROUTING", raising=False)
     import shamsu.integrations.telegram.sessions as telegram_sessions
 
     used: list[str] = []
@@ -2777,13 +2664,8 @@ def test_a_telegram_message_runs_the_same_loop_as_the_desktop(tmp_path, monkeypa
 
             return SimpleChatResult(final="done via simple mode")
 
-    def _legacy(*args, **kwargs):
-        used.append("legacy")
-        raise AssertionError("Telegram reached the legacy loop in simple mode")
-
     monkeypatch.setattr("shamsu.agents.simple_chat.SimpleChatLoop", _Loop)
     monkeypatch.setattr("shamsu.agents.chat_loop._default_ollama_client", lambda *a, **k: object())
-    monkeypatch.setattr(telegram_sessions, "AgentChatLoop", _legacy)
 
     class _Progress:
         def step(self, *args, **kwargs):
@@ -2797,54 +2679,6 @@ def test_a_telegram_message_runs_the_same_loop_as_the_desktop(tmp_path, monkeypa
 
     assert final == "done via simple mode"
     assert used == ["simple"]
-
-
-def test_only_guarded_places_build_the_legacy_loop():
-    """A structural check: nothing may construct AgentChatLoop unguarded.
-
-    Two entry points existed - the REPL's own `_run_agent_chat`, and Telegram,
-    which had no guard at all. Any third one is the same bug again.
-    """
-    import ast
-    from pathlib import Path as _Path
-
-    import shamsu
-
-    root = _Path(shamsu.__file__).parent
-    offenders = []
-    for path in root.rglob("*.py"):
-        if "__pycache__" in path.parts or "legacy-code" in path.parts:
-            continue
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
-        except SyntaxError:
-            continue
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            target = node.func
-            name = getattr(target, "id", None) or getattr(target, "attr", None)
-            if name != "AgentChatLoop":
-                continue
-            # The enclosing function must consult simple mode somewhere.
-            enclosing = None
-            for candidate in ast.walk(tree):
-                if isinstance(candidate, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    if candidate.lineno <= node.lineno <= (candidate.end_lineno or 0):
-                        if enclosing is None or candidate.lineno > enclosing.lineno:
-                            enclosing = candidate
-            if enclosing is not None and enclosing.name == "_run_agent_chat":
-                # THE legacy runner. It is reached only through guarded callers,
-                # which `test_no_slash_command_can_reach_the_legacy_loop_unguarded`
-                # verifies by walking the call graph.
-                continue
-            body = ast.dump(enclosing) if enclosing is not None else ""
-            if "simple_mode_enabled" not in body and "_legacy_routing_enabled" not in body:
-                offenders.append(f"{path.name}:{node.lineno}")
-
-    assert not offenders, (
-        "AgentChatLoop is built without checking simple mode at: " + ", ".join(offenders)
-    )
 
 
 # --- approval must not fight the spinner ---------------------------------

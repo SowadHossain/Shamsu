@@ -8,7 +8,6 @@ from shamsu.runtime.phase_contracts import (
     evaluate_phase_tool_policy,
     normalize_phase,
     phase_allowed_tools,
-    phase_for_step,
 )
 
 __all__ = [
@@ -18,5 +17,4 @@ __all__ = [
     "evaluate_phase_tool_policy",
     "normalize_phase",
     "phase_allowed_tools",
-    "phase_for_step",
 ]

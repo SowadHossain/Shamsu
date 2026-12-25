@@ -60,7 +60,6 @@ from shamsu.verify.gate import (
     AcceptanceCheck,
     VerifyOutcome,
     acceptance_checks_from_criteria,
-    default_verify_command,
     verify_and_repair,
 )
 
@@ -1271,17 +1270,6 @@ class FreeformGenerator:
 
 
 # --- deterministic verifier selection ----------------------------------------
-
-
-def _default_verify(stack: str, contract: PRDContract | None, written: list[str]) -> str:
-    """Pick a trustworthy build/syntax verifier from the stack + generated files.
-    Never uses a model-proposed command. Returns "" when nothing can verify.
-
-    Thin wrapper over the shared ``verify.gate.default_verify_command`` (the
-    single source of truth), pinned to ``python3`` for backward compatibility
-    with the freeform build path."""
-    hint = (contract.stack_hint if contract is not None else "") or ""
-    return default_verify_command(written, stack=stack, stack_hint=hint, python_bin="python3")
 
 
 def _safe_rel_path(path: str) -> str:

@@ -28,11 +28,6 @@ class PRDParseError(Exception):
 
 SUPPORTED_PRD_EXTENSIONS = {".md", ".markdown", ".txt", ".pdf", ".docx"}
 
-# PRD formats that are not plain text and must be extracted before they can be
-# read. `read_file` and @-mention resolution key off this, so a user can point
-# any tool at the document they actually have.
-BINARY_PRD_EXTENSIONS = {".pdf", ".docx"}
-
 _DOCUMENT_SUFFIX_PATTERN = "|".join(
     re.escape(extension.lstrip("."))
     for extension in sorted(SUPPORTED_PRD_EXTENSIONS, key=len, reverse=True)
@@ -266,11 +261,6 @@ def _write_ocr_cache(path: Path, page_numbers: list[int], text: list[str]) -> No
         temporary.replace(target)
     except OSError:
         return
-
-
-def _extract_pdf_text(path: Path) -> str:
-    """Backward-compatible normalized text helper."""
-    return _extract_pdf_document(path).text
 
 
 def _extract_pdf_tables(pages) -> list[dict]:

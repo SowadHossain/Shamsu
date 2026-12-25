@@ -12,10 +12,9 @@ import shamsu.memory.service as memory_service
 from shamsu.action_ledger.ledger import start_run
 from shamsu.memory.queue import get_memory_queue
 from shamsu.agents.chat_state import ChatState
-from shamsu.agents.orchestrator import AgentOrchestrator
-from shamsu.cli.repl import _bugfix_report_from_last_failure, _handle_sessions
+from shamsu.cli.repl import _handle_sessions
 from shamsu.session.manager import SessionManager, generate_title_from_prompt
-from shamsu.session.memory import ConversationMemory, is_affirmative, is_negative
+from shamsu.session.memory import is_affirmative, is_negative
 
 
 # --------------------------------------------------------------------------
@@ -39,25 +38,6 @@ def test_session_creation_writes_core_files_and_default_state(tmp_path: Path):
     logger.write_state(state)
     assert (session_dir / "state.json").exists()
     assert json.loads((session_dir / "state.json").read_text())["updated_at"]
-
-
-def test_bugfix_reuse_ignores_expected_probe_and_keeps_actionable_command(tmp_path: Path):
-    logger = SessionManager(tmp_path).create_session()
-    logger.set_last_failure("pytest -q", "AssertionError: expected 2", 1)
-    actionable = logger.get_last_failure()
-
-    logger.set_last_failure(
-        "git status --short",
-        "fatal: not a git repository",
-        128,
-        classification="expected_condition",
-        source="environment_probe",
-    )
-
-    assert logger.get_last_failure() == actionable
-    report = _bugfix_report_from_last_failure("fix it", logger)
-    assert report is not None
-    assert "pytest -q" in report[0]
 
 
 def test_metadata_is_backward_compatible_with_old_session_json(tmp_path: Path):
@@ -198,25 +178,6 @@ def test_route_and_tool_plan_state(tmp_path: Path):
 # --------------------------------------------------------------------------
 # 5. ConversationMemory
 # --------------------------------------------------------------------------
-
-def test_conversation_memory_reads_chat_messages_and_legacy(tmp_path: Path):
-    manager = SessionManager(tmp_path)
-
-    chat = manager.create_session("Chat")
-    chat.log("chat.message", {"role": "user", "content": "what files are here?"}, "c")
-    chat.log("chat.message", {"role": "assistant", "content": "three files"}, "c")
-    chat.log("chat.message", {"role": "tool", "content": "{ok: true}"}, "c")
-    memory = ConversationMemory.from_session(chat)
-    roles = [turn.role for turn in memory.turns]
-    assert roles == ["user", "assistant"]  # tool turn excluded
-    assert memory.turns[0].text == "what files are here?"
-
-    legacy = manager.create_session("Legacy")
-    legacy.log("user.prompt", {"prompt": "legacy question"}, "u")
-    legacy.log("assistant.message", {"message": "legacy answer"}, "a")
-    legacy_memory = ConversationMemory.from_session(legacy)
-    assert [turn.text for turn in legacy_memory.turns] == ["legacy question", "legacy answer"]
-
 
 def test_affirmative_and_negative_detection():
     for word in ("yes", "yep", "sure", "ok", "do it", "go ahead", "proceed"):
@@ -405,28 +366,3 @@ def test_sessions_summary_and_memory_and_search_commands(tmp_path: Path):
     assert "Session Summary" in output or "pineapple" in output
     assert "bug_lesson" in output
     assert "pineapple" in output  # search found the message/memory
-
-
-def test_recent_file_followup_uses_successful_session_evidence(tmp_path: Path):
-    logger = SessionManager(tmp_path).create_session("Recent file")
-    logger.log(
-        "agent.tool_result",
-        {
-            "tool_name": "write_file",
-            "ok": True,
-            "data": {
-                "filepath": "nested/probe.txt",
-                "resolved_filepath": "nested/probe.txt",
-                "created": True,
-            },
-        },
-        "write succeeded",
-    )
-
-    result = AgentOrchestrator(tmp_path, session_logger=logger).run(
-        "What file did you just create and where is it?"
-    )
-
-    assert result.handled is True
-    assert result.action == "session.recent_files"
-    assert "nested/probe.txt" in result.message

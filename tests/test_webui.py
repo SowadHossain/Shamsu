@@ -707,7 +707,6 @@ class _SlowClient:
 def chat_portal(tmp_path, monkeypatch):
     """A portal wired to its own control store and a scripted model."""
     monkeypatch.setenv("SHAMSU_HOME", str(tmp_path / "home"))
-    monkeypatch.delenv("SHAMSU_LEGACY_ROUTING", raising=False)
     from shamsu.control.runner import QueuedRunner
     from shamsu.control.store import ControlStore
 

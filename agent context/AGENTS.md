@@ -62,13 +62,13 @@ The central engineering principle:
 
 ## 3. Package Map
 
-`shamsu/` — 201 modules. The ones that matter most:
+`shamsu/` — 310 modules. The ones that matter most:
 
 | Package | Role |
 |---|---|
-| `cli/` | Entry point. `repl.py` (~8.9k lines) is the interactive + headless driver; `command_router.py`, `noninteractive.py`, `arguments.py`, `request_lifecycle.py`, `approval_ui.py`, `session_commands.py` split out of it. |
-| `agents/` | Workflows: `chat_loop.py` (the ReAct loop), `orchestrator.py` (pre-model deterministic answers), `qa_workflow.py`, `code_edit_workflow.py`, `bugfix_workflow.py`, `audit_workflow.py`, `doc_workflow.py`, `test_generation_workflow.py`, `plan_mode.py`, `planner.py`, `full_pipeline.py`, `scaffold_*`, `*_fallback.py`. |
-| `routing/` | `operations.py` — deterministic parsing of composite multi-action prompts into an ordered `OperationPlan`. |
+| `cli/` | Entry point. `repl.py` (~7.4k lines) is the interactive + headless driver; `command_router.py`, `noninteractive.py`, `arguments.py`, `request_lifecycle.py`, `approval_ui.py`, `session_commands.py` split out of it. |
+| `agents/` | `simple_chat.py` (`SimpleChatLoop`, the one loop every request uses) and its `simple_*` helpers; workflows behind typed commands: `code_edit_workflow.py`, `bugfix_workflow.py`, `plan_mode.py`, `planner.py`, `full_pipeline.py`, `freeform_generator.py`, `scaffold_*`. |
+| `webui/`, `control/`, `integrations/telegram/`, `voice/` | The web page, the shared run store, Telegram, and voice. |
 | `llm/` | `manager.py` (specialist dispatch, streaming, lazy model pull), `output.py` (`parse_model_turn` — salvages tool calls from messy small-model output), `council.py` (draft→critique→reconcile, gated). |
 | `runtime/` | `models.py` (tier cookbook), `ollama.py`, `doctor.py`, `session_registry.py`. |
 | `action_ledger/` | Canonical per-run artifacts: events, decisions, tool-calls, model-calls, contexts, mutations, final output, manifest. |
@@ -80,9 +80,9 @@ The central engineering principle:
 | `tools/` | Model-facing tools: `agent_tools.py`, `workspace.py`, `executor.py`, `git.py`, `web.py`, `browser.py`, `dev_server.py`, `django.py`. |
 | `prd/`, `templates/`, `registry/` | PRD parse/extract/plan, Django + frontend generators, category registry. |
 | `tasks/`, `plans/`, `taskmaster/` | `MilestoneTask` state, plan-mode plans, task decomposition. |
-| `diagnostics/`, `repair/`, `audit/`, `session/`, `ui/` | Error parsing/adapters, repair loops, audit trail, session store, Rich rendering. |
+| `diagnostics/`, `repair/`, `session/`, `ui/` | Error parsing/adapters, repair prompts, session store, Rich rendering. |
 
-`tests/` — 125 files. `evals/` — task-success harness (`python -m evals`).
+`tests/` — 206 files. `evals/` — task-success harness (`python -m evals`).
 `scripts/` — install/uninstall/doctor/run for PowerShell and Bash, plus
 `benchmark_mvp.py` and `validate_release.py`.
 
@@ -111,10 +111,7 @@ multi-model mode is explicitly restored.
   model makes impossible.
 - `deepseek-r1:7b` and `gemma3:4b` are **non-anchor** allowed models — known,
   never auto-pulled. Docs naming either as "the default" are stale.
-- `ModelSpec` carries `supports_native_tools` and `is_reasoning`. Every tier
-  anchor is `supports_native_tools=True`, which is why `_TOOL_PROTOCOL_PROMPT` is
-  never shown to them and the raw-write protocol is injected unconditionally
-  instead (`agents/chat_loop.py`).
+- `ModelSpec` carries `supports_native_tools` and `is_reasoning`.
 - Active tier is process-global (`initialize_model_tier` / `set_model_tier`),
   persisted at `.shamsu/model_tier.json`, overridable with `SHAMSU_MODEL_TIER`.
 - `SHAMSU_MODEL=<name>` pins any local model for every role.
@@ -124,22 +121,13 @@ multi-model mode is explicitly restored.
 
 ## 5. How Requests Are Routed
 
-`_ROUTE_RULES` in `shamsu/cli/repl.py` (~line 3554) is a single ordered table.
-**Order is the logic: top-down, first match wins.** Moving a rule changes
-behavior; `tests/test_routing_matrix.py` pins it.
+They are not. Every message, from the terminal, the web page, Telegram or the
+headless `run` command, goes to `SimpleChatLoop` (`shamsu/agents/simple_chat.py`):
+one conversation, a small set of tools, and the model decides. `/plan`, `/build`
+and other slash commands are handled in `cli/repl.py` first.
 
-Current order: `prd_summary` → `git` → `workspace.location` → `workspace.files`
-→ `prd.build` → `file.read` → `file.write` → `direct_code` → `workspace.prds`
-→ `continue_game` → `run_game` → `dev_server.recovery` → `dev_server` →
-`prd.context_question` → `browser` → `web` → `agent-chat` → `django` →
-`plan_prd`. No match falls through to `qa` (`ROUTE_FALLTHROUGH`), the tool-less
-QA brain.
-
-Before routing, `AgentOrchestrator` answers deterministic workspace questions
-(location, file listing, PRD discovery) without a model call at all.
-
-Composite prompts ("read X and then fix Y") are split by
-`routing/operations.py` into an ordered `OperationPlan` before dispatch.
+The older route table, planner and tool loop (`SHAMSU_LEGACY_ROUTING=1`) were
+removed on 2026-12-26; `git log` has them.
 
 ---
 

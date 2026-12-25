@@ -18,7 +18,7 @@ from typing import Any
 
 from json_repair import repair_json
 
-from shamsu.indexer.policy import DEFAULT_EXCLUDED_DIRS, SOURCE_SUFFIXES, walk_workspace_files
+from shamsu.indexer.policy import SOURCE_SUFFIXES, walk_workspace_files
 from shamsu.llm.manager import LLMManager
 from shamsu.memory.service import MemoryService
 from shamsu.plans.contracts import contracts_from_planner_data, write_plan_contracts
@@ -29,9 +29,6 @@ _MAX_STEPS = 12
 # Files worth grounding a plan on, and directories that are never the user's
 # code (a plan step targeting node_modules is noise, not grounding).
 _SOURCE_SUFFIXES = SOURCE_SUFFIXES
-_IGNORED_DIRS = DEFAULT_EXCLUDED_DIRS
-
-
 def workspace_source_files(workspace: Path, limit: int = 40) -> list[str]:
     """Real source files on disk, newest first - the grounding of last resort.
 

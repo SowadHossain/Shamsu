@@ -46,7 +46,6 @@ def _metadata(session_id: str, message_id: int) -> TelegramInboundMetadata:
 def _simple_mode_and_a_clean_registry(monkeypatch):
     # This bug lives on the SIMPLE path - which has been the production
     # default since 2026-08-18 and is what the demo-3 session ran.
-    monkeypatch.delenv("SHAMSU_LEGACY_ROUTING", raising=False)
     run_control._RUNS.clear()
     yield
     run_control._RUNS.clear()

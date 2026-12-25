@@ -5,7 +5,6 @@ from typing import Any
 
 import pytest
 
-from shamsu.abstract.types import GateResult
 from shamsu.memory.types import MemoryGate
 
 
@@ -15,47 +14,6 @@ def _memory_queue_cleanup():
 
     yield
     reset_memory_queues(timeout=0.2)
-
-
-#: The only files whose tests start a request in the OLD router. Everything else
-#: runs in the mode people use. Until 2026-12-25 this was the other way round:
-#: every file but one was pinned to the old router, so a new test silently
-#: covered code nobody runs. Do not add to it; the list goes when the router does.
-LEGACY_ROUTER_FILES = frozenset(
-    {
-        "test_action_ledger_integration.py",
-        "test_composite_routing.py",
-        "test_conversational_routing.py",
-        "test_noninteractive_runner.py",
-        "test_plan_mode.py",
-        "test_plan_pause_on_question.py",
-        "test_prd_execution.py",
-        "test_real_indexed_qa.py",
-        "test_task_contracts.py",
-        "test_telegram_remote_control.py",
-    }
-)
-
-
-@pytest.fixture(autouse=True)
-def _choose_the_router(monkeypatch, request):
-    if request.node.fspath.basename in LEGACY_ROUTER_FILES:
-        monkeypatch.setenv("SHAMSU_LEGACY_ROUTING", "1")
-    else:
-        monkeypatch.delenv("SHAMSU_LEGACY_ROUTING", raising=False)
-
-
-class _AlwaysOpenAbstractService:
-    """Stand-in used only for AgentOrchestrator's default (no explicit
-    abstract_service passed). Tests that construct their own AbstractService
-    and pass it explicitly are unaffected - see tests/test_abstract_*.py."""
-
-    def __init__(self, *_args, **_kwargs) -> None:
-        pass
-
-    def ensure_ready(self, auto_build: bool = True) -> GateResult:
-        return GateResult(allowed=True)
-
 
 
 class _AlwaysOpenMemoryService:
@@ -74,23 +32,9 @@ class _AlwaysOpenMemoryService:
 
 @pytest.fixture(autouse=True)
 def _graphiti_memory_gate_open(monkeypatch):
-    from shamsu.agents import orchestrator as orchestrator_module
-    from shamsu.agents import chat_loop as chat_loop_module
     from shamsu.llm import manager as manager_module
 
-    monkeypatch.setattr(orchestrator_module, "MemoryService", _AlwaysOpenMemoryService)
-    monkeypatch.setattr(chat_loop_module, "MemoryService", _AlwaysOpenMemoryService)
     monkeypatch.setattr(manager_module, "MemoryService", _AlwaysOpenMemoryService)
-@pytest.fixture(autouse=True)
-def _codebase_memory_gate_open(monkeypatch):
-    """Default the Codebase-Memory MCP startup gate to open for the existing
-    test suite, which predates this requirement and doesn't install the real
-    upstream binary. Only replaces the name AgentOrchestrator falls back to
-    when no abstract_service is injected; tests that specifically cover gate
-    behaviour construct and pass their own AbstractService/fake adapter."""
-    from shamsu.agents import orchestrator as orchestrator_module
-
-    monkeypatch.setattr(orchestrator_module, "AbstractService", _AlwaysOpenAbstractService)
 
 
 ALLOW_LIVE_OLLAMA_ENV = "SHAMSU_TESTS_ALLOW_LIVE_OLLAMA"

@@ -15,7 +15,6 @@ from shamsu.action_ledger.ledger import start_run
 from shamsu.agents.freeform_generator import (
     FreeformGenerator,
     PlannedFile,
-    _default_verify,
     _ensure_required_test_plan,
     _normalize_planned_files,
     _sanitize_generated_content,
@@ -129,25 +128,6 @@ def _project():
 
 def _vite_project():
     return build_project_spec(parse_prd_text(VITE_PRD, markdown=True))
-
-
-# --- deterministic verifier selection ----------------------------------------
-
-
-def test_default_verify_python_uses_pycompile():
-    contract = PRDContract(stack_hint="python")
-    cmd = _default_verify("python", contract, ["app.py", "requirements.txt"])
-    assert cmd.startswith("pip install -r requirements.txt")
-    assert "py_compile app.py" in cmd
-
-
-def test_default_verify_node_uses_npm_build():
-    cmd = _default_verify("node", PRDContract(), ["package.json", "src/main.ts"])
-    assert cmd == "npm install && npm run build"
-
-
-def test_default_verify_unknown_stack_returns_empty():
-    assert _default_verify("brainfuck", PRDContract(), ["notes.txt"]) == ""
 
 
 # --- FreeformGenerator --------------------------------------------------------

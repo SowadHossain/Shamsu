@@ -1,13 +1,6 @@
 from __future__ import annotations
 
-from shamsu.agents.clarification import (
-    ClarificationNeed,
-    build_pending_question,
-    classify_reply,
-    format_question,
-    need_for_file_candidates,
-    resolve_answer,
-)
+from shamsu.agents.clarification import build_pending_question, classify_reply, resolve_answer
 
 
 def _pending(options):
@@ -94,24 +87,3 @@ def test_classify_reply_standalone():
     assert classify_reply("cancel") == "cancel"
     assert classify_reply("no") == "negative"
     assert classify_reply("read app.py") == "other"
-
-
-def test_need_for_file_candidates_builds_options():
-    need = need_for_file_candidates("src/App.tsx", ["client/src/App.tsx", "admin/src/App.tsx"])
-
-    assert isinstance(need, ClarificationNeed)
-    assert need.needed is True
-    assert [option["label"] for option in need.options] == ["client/src/App.tsx", "admin/src/App.tsx"]
-    pending = need.to_pending(created_from_prompt="open App.tsx")
-    assert pending["created_from_prompt"] == "open App.tsx"
-    assert len(pending["options"]) == 2
-
-
-def test_format_question_numbers_options():
-    pending = _pending([{"label": "client/src/App.tsx", "description": "frontend"}, {"label": "admin/src/App.tsx"}])
-
-    text = format_question(pending)
-
-    assert "Which file should I use?" in text
-    assert "1. client/src/App.tsx - frontend" in text
-    assert "2. admin/src/App.tsx" in text

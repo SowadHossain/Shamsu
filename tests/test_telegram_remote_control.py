@@ -5,9 +5,6 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import shamsu.integrations.telegram.sessions as telegram_sessions
-from shamsu.action_ledger import store as action_store
-from shamsu.agents.chat_loop import AgentLoopResult
 from shamsu.integrations.telegram.authentication import TelegramAuthenticator
 from shamsu.integrations.telegram.callbacks import CallbackRegistry
 from shamsu.integrations.telegram.commands import parse_command
@@ -26,7 +23,6 @@ from shamsu.integrations.telegram.models import (
     TelegramUpdate,
     TelegramUser,
 )
-from shamsu.integrations.telegram.notifications import NotificationFilter
 from shamsu.integrations.telegram.pairing import PairingManager
 from shamsu.integrations.telegram.service import (
     TelegramService,
@@ -423,151 +419,11 @@ def test_real_run_control_pause_and_cancel_for_session(tmp_path: Path) -> None:
     complete_run(run.run_id, RunStatus.CANCELLED, "done")
 
 
-def test_local_gateway_free_text_closes_action_ledger_without_false_failure(
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
-    import json
-
-    from shamsu.runtime.turn_stream import activity_path
-
-    monkeypatch.setenv("SHAMSU_LEGACY_ROUTING", "1")
-    logger = SessionManager(tmp_path).create_session("remote")
-
-    class FakeAgentChatLoop:
-        def __init__(self, *_args, action_ledger=None, on_activity=None, **_kwargs) -> None:
-            self.action_ledger = action_ledger
-            self.on_activity = on_activity
-
-        async def run(self, text: str) -> AgentLoopResult:
-            self.on_activity("legacy loop is live")
-            return AgentLoopResult(
-                final=f"Echo: {text}",
-                run_id=self.action_ledger.run_id,
-                status=RunStatus.COMPLETED,
-            )
-
-    monkeypatch.setattr(telegram_sessions, "AgentChatLoop", FakeAgentChatLoop)
-    gateway = telegram_sessions.LocalShamsuSessionGateway(tmp_path)
-
-    result = asyncio.run(
-        gateway.route_user_message(
-            "Hi",
-            metadata=TelegramInboundMetadata(
-                source="telegram",
-                telegram_user_id=USER.user_id,
-                telegram_chat_id=CHAT.chat_id,
-                telegram_message_id=44,
-                session_id=logger.session_id,
-                timestamp=datetime.now(timezone.utc),
-            ),
-        )
-    )
-
-    assert result.text == "Echo: Hi"
-    assert result.status == "success"
-    manifest = action_store.load_manifest(tmp_path, result.run_id)
-    assert manifest is not None
-    assert manifest["status"] == "success"
-    events = [
-        json.loads(line)
-        for line in activity_path(tmp_path, logger.session_id)
-        .read_text(encoding="utf-8")
-        .splitlines()
-        if line.strip()
-    ]
-    assert [event["kind"] for event in events] == [
-        "turn.start",
-        "activity",
-        "assistant",
-        "turn.end",
-    ]
-    assert events[1]["text"] == "legacy loop is live"
-    reloaded = SessionManager(tmp_path).resolve(logger.session_id)
-    assert reloaded.last_user_prompt == "Hi"
-
-
-def test_local_gateway_sends_telegram_progress_notifications(
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
-    monkeypatch.setenv("SHAMSU_LEGACY_ROUTING", "1")
-    logger = SessionManager(tmp_path).create_session("remote")
-    sent = []
-
-    class FakeApprovalBroker:
-        decision_timeout_seconds = 900.0
-
-        def notify(self, message):
-            sent.append(message)
-
-        def approval_func(self, **_kwargs):
-            return lambda _request: True
-
-    class FakeAgentChatLoop:
-        timeout_seen = 0.0
-
-        def __init__(
-            self,
-            *_args,
-            progress=None,
-            max_runtime_seconds=None,
-            action_ledger=None,
-            **_kwargs,
-        ) -> None:
-            self.progress = progress
-            self.action_ledger = action_ledger
-            FakeAgentChatLoop.timeout_seen = float(max_runtime_seconds or 0)
-
-        async def run(self, text: str) -> AgentLoopResult:
-            self.progress.step("Thinking... choosing action 1/4")
-            self.progress.tool_start("file.patch", "file=primes.py")
-            return AgentLoopResult(
-                final=f"Echo: {text}",
-                run_id=self.action_ledger.run_id,
-                status=RunStatus.COMPLETED,
-            )
-
-    monkeypatch.setattr(telegram_sessions, "AgentChatLoop", FakeAgentChatLoop)
-    gateway = telegram_sessions.LocalShamsuSessionGateway(
-        tmp_path,
-        approval_broker=FakeApprovalBroker(),
-    )
-
-    result = asyncio.run(
-        gateway.route_user_message(
-            "Hi",
-            metadata=TelegramInboundMetadata(
-                source="telegram",
-                telegram_user_id=USER.user_id,
-                telegram_chat_id=CHAT.chat_id,
-                telegram_message_id=45,
-                session_id=logger.session_id,
-                timestamp=datetime.now(timezone.utc),
-            ),
-        )
-    )
-
-    assert result.text == "Echo: Hi"
-    assert FakeAgentChatLoop.timeout_seen == 1800.0
-    assert any("SHAMSU remote task started" in message.text for message in sent)
-    assert any("Using tool: file.patch" in message.text for message in sent)
-
-
 def test_message_formatting_and_pagination_redact_secrets() -> None:
     formatter = TelegramFormatter()
     pages = formatter.paginate("token=abc123\n" + ("x" * 5000), max_chars=1000)
     assert len(pages) > 1
     assert "abc123" not in pages[0].text
-
-
-def test_settings_and_notification_filter() -> None:
-    from shamsu.integrations.telegram.models import TelegramSettings
-
-    filt = NotificationFilter()
-    settings = TelegramSettings(tool_by_tool_updates=False)
-    assert filt.should_send("approval_required", settings)
-    assert not filt.should_send("tool", settings)
 
 
 def test_file_upload_stages_safely_and_sanitizes_names(tmp_path: Path) -> None:

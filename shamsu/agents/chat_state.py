@@ -190,34 +190,6 @@ class ChatState:
     def append_assistant(self, content: str, tool_calls: list[dict[str, Any]] | None = None) -> None:
         self._append(ChatMessage("assistant", content, tool_calls=tool_calls or []), persist=True)
 
-    def replace_last_assistant(self, content: str) -> None:
-        """Swap the most recent assistant turn for *content*, in memory only.
-
-        Used to evict an unparseable tool call from the PROMPT. An identical
-        prefix is what makes a deterministic retry byte-identical, and leaving a
-        broken payload in context invites the model to copy it verbatim. The
-        on-disk transcript keeps the original as evidence, so this deliberately
-        does not persist.
-        """
-        for message in reversed(self._messages):
-            if message.role == "assistant":
-                message.content = content
-                message.tool_calls = []
-                return
-
-    def set_system_prompt(self, content: str) -> None:
-        """Replace the system prompt in place, keeping history intact.
-
-        Used to re-inject per-workspace standing instructions every turn. It
-        updates ``_messages[0]``, which is never evicted by the budget trimmer and
-        is what ``select_for_budget`` charges against the budget, so refreshed
-        instructions are always both present and accounted for.
-        """
-        if content == self.system_prompt:
-            return
-        self.system_prompt = content
-        self._messages[0].content = content
-
     def append_tool(self, tool_call_id: str, name: str, content: str) -> None:
         self._append(ChatMessage("tool", content, tool_call_id=tool_call_id, name=name), persist=True)
 

@@ -9,7 +9,6 @@ from rich.panel import Panel
 from rich.table import Table
 
 from shamsu.skills.loader import discover_skills, skills_mode_from_env
-from shamsu.skills.selector import render_skill_context, select_skills_for_task
 from shamsu.skills.types import SkillCatalog
 
 
@@ -93,32 +92,14 @@ def _print_skill_explanation(
     catalog: SkillCatalog,
     console: Console,
 ) -> None:
-    from shamsu.agents.simple_chat import simple_mode_enabled
-
     mode = skills_mode_from_env()
-    if simple_mode_enabled():
-        if mode != "on":
-            console.print(f"[dim]Skills are {mode} (SHAMSU_SKILLS), so none are used.[/dim]")
-            return
-        from shamsu.agents.simple_skills import render_skill
+    if mode != "on":
+        console.print(f"[dim]Skills are {mode} (SHAMSU_SKILLS), so none are used.[/dim]")
+        return
+    from shamsu.agents.simple_skills import render_skill
 
-        text = render_skill(workspace, prompt, EXPLAIN_BUDGET_TOKENS)
-        if text:
-            console.print(Panel(text, title="Added to that request", border_style="cyan"))
-        else:
-            console.print("[dim]No skill matches that prompt closely enough to be added.[/dim]")
-        return
-    selection = select_skills_for_task(workspace, prompt, catalog=catalog)
-    if not selection.selected:
-        console.print("[dim]No skills selected for that prompt.[/dim]")
-        return
-    table = Table(title=f"Skill Selection (mode: {selection.mode})")
-    table.add_column("Skill")
-    table.add_column("Score")
-    table.add_column("Why")
-    for item in selection.selected:
-        table.add_row(item.skill.name, f"{item.score:.1f}", "; ".join(item.reasons))
-    console.print(table)
-    context = render_skill_context(selection)
-    if context:
-        console.print(Panel(context, title="Rendered Skill Context", border_style="cyan"))
+    text = render_skill(workspace, prompt, EXPLAIN_BUDGET_TOKENS)
+    if text:
+        console.print(Panel(text, title="Added to that request", border_style="cyan"))
+    else:
+        console.print("[dim]No skill matches that prompt closely enough to be added.[/dim]")

@@ -1,6 +1,6 @@
 """Opt-in toggle for the long-running autonomous executor (Milestone G).
 
-Defaults OFF: AgentChatLoop, ErrorFeedbackLoop, and FullDjangoPipeline keep
+Defaults OFF: ErrorFeedbackLoop and FullDjangoPipeline keep
 their existing hard round/iteration caps and stop-on-first-failure behavior
 unless a workspace has explicitly enabled long-running mode. This lets the
 higher ceilings, repetition guard, and stall detection be tried and trusted

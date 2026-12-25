@@ -10,95 +10,11 @@ user's answer re-enters execution there.
 """
 from __future__ import annotations
 
-import asyncio
-import io
 from pathlib import Path
 
-from rich.console import Console
 
 import shamsu.cli.repl as repl
 from shamsu.session.manager import SessionManager
-
-
-def _console() -> Console:
-    return Console(file=io.StringIO(), force_terminal=False, width=100)
-
-
-class _Result:
-    """Stand-in for AgentLoopResult."""
-
-    def __init__(self, *, awaiting_user: bool = False, changed_files: tuple[str, ...] = ()) -> None:
-        self.final = "..."
-        self.stopped = awaiting_user
-        self.awaiting_user = awaiting_user
-        self.changed_files = changed_files
-
-
-def _run(coro):
-    return asyncio.run(coro)
-
-
-def test_plan_pauses_when_a_step_asks_and_does_not_mark_it_done(tmp_path: Path, monkeypatch):
-    logger = SessionManager(tmp_path).create_session("Pause")
-    calls: list[str] = []
-
-    async def fake_chat(request, workspace, console, **kwargs):  # noqa: ANN001
-        calls.append(request)
-        # Step 2 asks the user something.
-        return _Result(awaiting_user=len(calls) == 2)
-
-    monkeypatch.setattr(repl, "_run_agent_chat", fake_chat)
-    monkeypatch.setattr(repl, "_verify_completed_plan", _noop_verify)
-
-    _run(
-        repl._execute_plan(
-            "build auth",
-            "code_edit",
-            "## Steps\n1. a\n2. b\n3. c",
-            ["step a", "step b", "step c"],
-            tmp_path,
-            _console(),
-            session_logger=logger,
-        )
-    )
-
-    # Stopped AT the asking step - step 3 must not have run on a guess.
-    assert len(calls) == 2
-
-    pending = logger.get_pending_action()
-    assert pending["awaiting"] == "plan_resume"
-    assert pending["resume_index"] == 1          # zero-based: step 2
-    assert pending["steps"] == ["step a", "step b", "step c"]
-
-
-def test_paused_plan_resumes_from_the_asking_step(tmp_path: Path, monkeypatch):
-    logger = SessionManager(tmp_path).create_session("Resume")
-    requests: list[str] = []
-
-    async def fake_chat(request, workspace, console, **kwargs):  # noqa: ANN001
-        requests.append(request)
-        return _Result()
-
-    monkeypatch.setattr(repl, "_run_agent_chat", fake_chat)
-    monkeypatch.setattr(repl, "_verify_completed_plan", _noop_verify)
-
-    paused = {
-        "awaiting": "plan_resume",
-        "task": "build auth",
-        "route": "code_edit",
-        "plan_markdown": "## Steps\n1. a\n2. b\n3. c",
-        "steps": ["step a", "step b", "step c"],
-        "resume_index": 1,
-        "changed_files": [],
-    }
-    _run(repl._resume_paused_plan(paused, "use JWT", tmp_path, _console(), logger))
-
-    # Resumes at step b: the two REMAINING steps run, not all three.
-    assert len(requests) == 1
-    assert any("use JWT" in request for request in requests)
-    pending = logger.get_pending_action()
-    assert pending["awaiting"] == "plan_continue"
-    assert pending["steps"] == ["step c"]
 
 
 def test_taking_a_paused_plan_pops_it_once(tmp_path: Path):
@@ -122,7 +38,3 @@ def test_take_paused_plan_ignores_a_plan_awaiting_approval(tmp_path: Path):
 
 def test_take_paused_plan_survives_no_logger():
     assert repl._take_paused_plan(None) is None
-
-
-async def _noop_verify(*args, **kwargs):  # noqa: ANN002, ANN003
-    return None

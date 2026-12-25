@@ -24,8 +24,6 @@ from shamsu.interfaces import ISearchAgent
 from shamsu.llm.manager import LLMManager
 from shamsu.prd.input import parse_prd_file
 from shamsu.prd.project import build_project_spec
-from shamsu.registry import load_registry_entry
-from shamsu.registry.scaffold import scaffold_template
 from shamsu.registry.schema import Category
 from shamsu.registry.suitability import GenerationStrategy, templates_enabled
 from shamsu.repair.loop import RepairLoop
@@ -39,7 +37,7 @@ from shamsu.templates.django.docs import render_pipeline_summary
 from shamsu.templates.django.writer import DjangoProjectWriter
 from shamsu.tools.django import DjangoSetupResult, DjangoSetupRunner, DjangoTestRunner
 from shamsu.types import ProjectSpec, TestRunResult
-from shamsu.verify import DoDRunResult, build_prd_checklist, run_dod
+from shamsu.verify import DoDRunResult, build_prd_checklist
 
 
 class SetupRunnerLike(Protocol):
@@ -471,71 +469,6 @@ class FullDjangoPipeline:
         if not fix.applied:
             return setup_result
         return setup_runner.run(target_dir)
-
-    def _run_registry_pipeline(
-        self,
-        prd_path: Path,
-        target_dir: Path,
-        project: ProjectSpec,
-    ) -> FullPipelineResult:
-        entry = load_registry_entry(project.category or Category.GENERAL_WEB.value)
-        self._log(
-            "project.category_selected",
-            {
-                "category": entry.category.value,
-                "confidence": project.archetype_confidence,
-                "template": str(entry.root),
-            },
-            f"Selected project category {entry.category.value}",
-        )
-        scaffold = scaffold_template(
-            entry,
-            self.workspace_root,
-            target_dir,
-            approval_func=self.approval_func,
-            session_logger=self.session_logger,
-        )
-        dod_result = run_dod(
-            entry,
-            self.workspace_root,
-            scaffold.target_dir,
-            session_logger=self.session_logger,
-        )
-        failures = dod_result.required_failures
-        unverified = dod_result.required_unverified
-        error = ""
-        if failures:
-            error = "Required DoD failed: " + ", ".join(failure.item_id for failure in failures)
-        elif unverified:
-            error = "Required DoD unverified: " + ", ".join(item.item_id for item in unverified)
-        result = FullPipelineResult(
-            prd_path=prd_path,
-            target_dir=scaffold.target_dir,
-            project=project,
-            written_files=scaffold.copied_files,
-            diagnostics=[],
-            dod_result=dod_result,
-            preview_url=entry.manifest.preview_url,
-            success=not failures and not unverified,
-            error=error,
-        )
-        event_type = "workflow.finished" if result.success else "workflow.failed"
-        self._log(
-            event_type,
-            {
-                "project": project.project_name,
-                "category": entry.category.value,
-                "target_dir": str(scaffold.target_dir),
-                "written_files": scaffold.copied_files,
-                "dod_required_failures": [failure.item_id for failure in failures],
-                "dod_required_unverified": [item.item_id for item in unverified],
-                "success": result.success,
-                "error": error,
-            },
-            "Category pipeline finished" if result.success else "Category pipeline stopped",
-        )
-        self._write_summary(result)
-        return result
 
     def _result(
         self,

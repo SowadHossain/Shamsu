@@ -15,7 +15,6 @@ from shamsu.artifacts.code import (
 from shamsu.runtime.phase_contracts import (
     ExecutionPhase,
     evaluate_phase_tool_policy,
-    normalize_phase,
 )
 
 
@@ -593,10 +592,6 @@ class LogicalToolLayer:
             },
         }
         return self._result(bool(getattr(result, "ok", False)), str(getattr(result, "message", "")), data)
-
-
-def logical_tool_names_for_phase(phase: ExecutionPhase) -> set[str]:
-    return {name for name, spec in LOGICAL_TOOL_SPECS.items() if normalize_phase(phase) in spec.phases}
 
 
 def all_logical_tool_names() -> set[str]:

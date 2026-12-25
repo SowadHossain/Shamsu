@@ -1,17 +1,12 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
-from shamsu.action_ledger.context import clear_current_run, set_current_run
-from shamsu.action_ledger.ledger import start_run
-from shamsu.agents.task_harness import append_task_handoff, build_task_plan
 from shamsu.skills.ingest import MAX_REFERENCE_SOURCE_CHARS
 from shamsu.skills.loader import discover_skills
 from shamsu.skills.selector import render_skill_context, select_skills_for_task
 from shamsu.tools.agent_tools import AgentToolRegistry
 from shamsu.tools.web import WebFetchResult
-from shamsu.types import RoutingDecision
 
 
 class _FakeWeb:
@@ -76,34 +71,6 @@ def test_ingested_reference_is_selected_and_injected_for_named_library(tmp_path:
     assert names.index("ref-acme-sdk") <= 1
     assert "named ingested reference matched" in rendered
     assert "AcmeClient.from_env()" in rendered
-
-
-def test_ingestion_and_actual_context_injection_are_logged(tmp_path: Path):
-    (tmp_path / "acme.txt").write_text("Use `acme.connect()`.\n", encoding="utf-8")
-    ledger = start_run(tmp_path, "Use Acme SDK")
-    set_current_run(ledger)
-    try:
-        registry = AgentToolRegistry(
-            tmp_path,
-            approval_func=lambda _request: True,
-            action_ledger=ledger,
-        )
-        assert registry.ingest_docs("acme.txt", "Acme SDK").ok
-        decision = RoutingDecision(intent="code_edit", complexity="single", confidence=1.0)
-        plan = build_task_plan(decision, "Use Acme SDK to add a client", workspace=tmp_path)
-        append_task_handoff("Use Acme SDK to add a client", plan)
-    finally:
-        clear_current_run()
-
-    events = [
-        json.loads(line)
-        for line in ledger.events_path.read_text(encoding="utf-8").splitlines()
-    ]
-    ingested = next(event for event in events if event["type"] == "docs_ingested")
-    injected = next(event for event in events if event["type"] == "skill_context_injected")
-    assert ingested["skill_name"] == "ref-acme-sdk"
-    assert injected["references"][0]["name"] == "ref-acme-sdk"
-    assert injected["references"][0]["source"] == "acme.txt"
 
 
 def test_url_ingestion_uses_fetched_readable_text(tmp_path: Path):

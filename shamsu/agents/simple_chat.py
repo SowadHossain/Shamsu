@@ -35,9 +35,8 @@ asked to change something and changed nothing is not finished: it is nudged
 once, whether or not the reply happened to name a file, because requiring a
 filename made the check blind exactly where workspaces are small.
 
-Deliberately separate from :class:`~shamsu.agents.chat_loop.AgentChatLoop`.
-Adding a "simple" flag to a 5,000-line class with 30 constructor parameters is
-how this codebase ended up with two orchestrators in the first place.
+This is the only loop. The router, planner and tool loop it replaced were
+removed on 2026-12-26.
 """
 from __future__ import annotations
 
@@ -492,11 +491,6 @@ def _prompt_is_active() -> bool:
         return prompt_is_active()
     except Exception:
         return False
-
-
-def simple_mode_enabled() -> bool:
-    """Whether the simple path is the default. Legacy routing is opt-in."""
-    return not os.environ.get("SHAMSU_LEGACY_ROUTING", "").strip()
 
 
 def max_ctx() -> int:
@@ -2124,8 +2118,8 @@ SIMPLE_TRANSCRIPT_TOOLS = frozenset(SIMPLE_TOOLS) | {"verify"}
 # correct, but it costs a round each time and the model rarely takes the hint.
 # Two things put them in front of the model anyway:
 #
-#   1. A legacy-routed SHAMSU (`SHAMSU_LEGACY_ROUTING=1`, or an older build)
-#      sharing the workspace appends ITS calls to the same session transcript.
+#   1. An older build of SHAMSU sharing the workspace appended ITS calls to the
+#      same session transcript.
 #      Live 2026-08-18 that happened: `project.inspect`, `file.read`,
 #      `code.search` and `test.run` landed in the history of a simple-mode
 #      session, and the model - reasonably - kept calling what it could see
@@ -9651,8 +9645,6 @@ def _digest(previous: str, evicted: list[Any], ceiling: int | None = None) -> st
     return _bounded_summary(lines, summary_budget(ceiling or max_ctx()))
 
 
-
-
 def _extended_the_file(result: ToolResult) -> bool:
     """Did this write ADD to the file rather than rework it?
 
@@ -10691,6 +10683,5 @@ __all__ = [
     "names_a_workspace_file",
     "normalize_arguments",
     "render_workspace_files",
-    "simple_mode_enabled",
     "workspace_files",
 ]

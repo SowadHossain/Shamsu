@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import contextvars
 import time
 from collections.abc import Callable
@@ -118,15 +117,6 @@ def register_run(
     return run
 
 
-@contextlib.contextmanager
-def bind_run(run: ControlledRun):
-    token = _CURRENT_RUN.set(run)
-    try:
-        yield run
-    finally:
-        _CURRENT_RUN.reset(token)
-
-
 def current_run() -> ControlledRun | None:
     return _CURRENT_RUN.get()
 
@@ -211,14 +201,6 @@ def resume_run(run_id: str) -> bool:
             workflow_id=run_id,
         )
     return True
-
-
-async def wait_if_paused(run: ControlledRun) -> None:
-    if run.pause_event.is_set():
-        return
-    run.record_event("run_paused")
-    await run.pause_event.wait()
-    run.record_event("run_resumed")
 
 
 def add_feedback(run_id: str, text: str) -> bool:

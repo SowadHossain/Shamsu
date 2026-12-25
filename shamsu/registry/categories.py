@@ -51,14 +51,6 @@ SIGNALS: dict[Category, list[tuple[str, int]]] = {
     ],
 }
 
-ARCHETYPE_TO_CATEGORY = {
-    Archetype.REALTIME_3D_GAME: Category.MULTIPLAYER_GAME,
-    Archetype.GENERIC_WEB: Category.GENERAL_WEB,
-    Archetype.WEB_CRUD: Category.WEB_CRUD,
-    Archetype.REST_API: Category.REST_API,
-    Archetype.SAAS_FULLSTACK: Category.MULTI_TENANT_ADMIN,
-}
-
 CATEGORY_TO_ARCHETYPE = {
     Category.MULTIPLAYER_GAME: Archetype.REALTIME_3D_GAME,
     Category.GENERAL_WEB: Archetype.GENERIC_WEB,

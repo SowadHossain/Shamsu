@@ -14,7 +14,6 @@ import pytest
 
 from shamsu.action_ledger.ledger import start_run
 from shamsu.action_ledger.store import load_mutations, load_tool_calls
-from shamsu.agents.chat_loop import AgentChatLoop
 from shamsu.mcp.config import (
     MCPConfig,
     MCPServerConfig,
@@ -28,41 +27,9 @@ from shamsu.mcp.manager import MCPManager, _Connection
 from shamsu.mcp.types import MCPTool
 from shamsu.session.manager import SessionManager
 from shamsu.tools.agent_tools import AgentToolRegistry
-from shamsu.types import LLMResponse
 
 
 FIXTURE_SERVER = Path(__file__).parent / "fixtures" / "mcp_echo_server.py"
-
-
-class _ScriptedClient:
-    def __init__(self) -> None:
-        self.calls = 0
-        self.tool_names: set[str] = set()
-
-    async def chat(self, model, messages, tools, stream, options):  # noqa: ANN001
-        self.tool_names.update((item.get("function") or {}).get("name", "") for item in tools)
-        self.calls += 1
-        if self.calls == 1:
-            return {
-                "message": {
-                    "content": "",
-                    "tool_calls": [
-                        {
-                            "id": "mcp-call-1",
-                            "function": {
-                                "name": "mcp__fixture__echo",
-                                "arguments": {"message": "from-agent"},
-                            },
-                        }
-                    ],
-                }
-            }
-        return {"message": {"content": "The external MCP returned from-agent.", "tool_calls": []}}
-
-
-class _NoPlanLLM:
-    async def run_specialist(self, specialist, pack):  # noqa: ANN001
-        return LLMResponse(raw="", model_used="fake")
 
 
 @contextmanager
@@ -295,38 +262,6 @@ def test_registry_approval_and_server_error(tmp_path: Path) -> None:
         failed = registry.execute("mcp__fixture__fail", {})
         assert failed.ok is False
         assert failed.data["is_error"] is True
-    finally:
-        manager.close()
-
-
-@pytest.mark.asyncio
-async def test_normal_agent_loop_can_select_and_log_mcp_tool(tmp_path: Path) -> None:
-    manager = MCPManager(tmp_path, config=_config())
-    ledger = start_run(tmp_path, "Ask the external MCP to echo from-agent")
-    tools = AgentToolRegistry(
-        tmp_path,
-        approval_func=lambda _request: True,
-        action_ledger=ledger,
-        mcp_manager=manager,
-    )
-    client = _ScriptedClient()
-    loop = AgentChatLoop(
-        tmp_path,
-        client=client,
-        tools=tools,
-        llm=_NoPlanLLM(),
-        action_ledger=ledger,
-        use_planner=False,
-    )
-    try:
-        result = await loop.run("Ask the external MCP to echo from-agent")
-        assert "mcp__fixture__echo" in client.tool_names
-        assert "from-agent" in result.final
-        records = load_tool_calls(tmp_path, ledger.run_id)
-        assert any(
-            record["tool"] == "mcp__fixture__echo" and record["phase"] == "finished"
-            for record in records
-        )
     finally:
         manager.close()
 

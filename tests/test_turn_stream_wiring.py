@@ -84,7 +84,6 @@ def _metadata(session_id: str) -> TelegramInboundMetadata:
 
 def _run_remote_turn(tmp_path: Path, logger, monkeypatch, turns, **gateway_kwargs):
     """Drive the real gateway's simple-mode path with a scripted model."""
-    monkeypatch.delenv("SHAMSU_LEGACY_ROUTING", raising=False)
     from shamsu.integrations.telegram import sessions as telegram_sessions
 
     monkeypatch.setattr(
@@ -342,7 +341,6 @@ def test_the_repl_still_prints_dim_activity_and_ticks_the_spinner(tmp_path, monk
     Asserted through the REAL REPL entry point, because "the CLI is unchanged"
     is a claim about what a user sees, not about what a renderer object holds.
     """
-    monkeypatch.delenv("SHAMSU_LEGACY_ROUTING", raising=False)
     import shamsu.cli.repl as repl
 
     monkeypatch.setattr(

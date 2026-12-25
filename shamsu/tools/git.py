@@ -107,14 +107,8 @@ class GitTool:
     # Read-only git commands
     # -------------------------------------------------------------------------
 
-    def is_repo(self, cwd: Path | None = None) -> GitCommandResult:
-        return self._run_git(["rev-parse", "--is-inside-work-tree"], cwd)
-
     def status_full(self, cwd: Path | None = None) -> GitCommandResult:
         return self._run_git(["status"], cwd)
-
-    def status_short(self, cwd: Path | None = None) -> GitCommandResult:
-        return self._run_git(["status", "--short"], cwd)
 
     def diff_result(self, cwd: Path | None = None) -> GitCommandResult:
         return self._run_git(["diff"], cwd)

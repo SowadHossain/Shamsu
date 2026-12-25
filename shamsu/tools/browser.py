@@ -6,27 +6,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-import httpx
 
 from shamsu.safety.approval import ask_approval
 from shamsu.safety.approval_manager import ApprovalManager
 from shamsu.safety.sandbox import Sandbox
 from shamsu.session.manager import SessionLogger
 from shamsu.types import ApprovalRequest
-
-COMMON_LOCAL_URLS = (
-    "http://127.0.0.1:8000",
-    "http://127.0.0.1:3000",
-    "http://127.0.0.1:5173",
-    "http://127.0.0.1:8080",
-    "http://127.0.0.1:4173",
-    "http://localhost:8000",
-    "http://localhost:3000",
-    "http://localhost:5173",
-    "http://localhost:8080",
-    "http://localhost:4173",
-)
-
 
 @dataclass(frozen=True)
 class BrowserActionResult:
@@ -205,16 +190,6 @@ class BrowserTool:
             message = str(exc)
             self._log("browser.failed", {"error": message}, "Browser screenshot failed")
             return BrowserActionResult(ok=False, message=message)
-
-    def discover_local_url(self) -> str:
-        for url in COMMON_LOCAL_URLS:
-            try:
-                response = httpx.get(url, timeout=1.5)
-                if response.status_code < 500:
-                    return url
-            except Exception:
-                continue
-        return ""
 
     def close(self) -> None:
         page, self._page = self._page, None
