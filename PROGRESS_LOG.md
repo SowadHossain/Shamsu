@@ -1,7 +1,20 @@
 # SHAMSU Progress Log
 
 One entry per completed task, newest at the top. Raw model/test output lives in
-`logs/test-runs/<date>-<task>.log`.
+`logs/test-runs/<date>-<task>.log`. Since 2026-12-25 that folder is kept locally
+and not published; older logs are in git history at `cead4b7`.
+
+### 2026-12-25 - Junk files removed from the repo
+Files edited: 98 files untracked or deleted (`logs/`, raw logs in `reports/`,
+`legacy-code/`, `.hallmark/`, `.coverage`, `.mcp.json`, `other peoples work/`, the
+ReAct PDF, the Telegram report .docx and .md, `IMPLEMENTATION_PROMPT.md`,
+`FIX_PROMPT.md`); `.gitignore`, two `reports/*/README.md`
+What changed: old test output, archived code and one-off notes are no longer
+published. No code or test file changed. `logs/` and `.hallmark/` stay on disk but
+are ignored. Plain `pytest` now collects cleanly without `legacy-code/tests`.
+Tests: none added, since no behaviour changed. Full suite, 4519 tests: the 7
+failures left all fail on `cead4b7` too. 9 more failed under heavy load and pass
+when run alone. | Log: logs/test-runs/2026-12-25-remove-junk-files.log
 
 ### 2026-08-31 - Interactive check_page, a look before the ceiling, and a spill nobody could see
 Files edited: `shamsu/tools/page_check.py`, `shamsu/agents/simple_chat.py`,

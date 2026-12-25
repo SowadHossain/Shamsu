@@ -8,7 +8,7 @@ The review combined refreshed code-graph indexing, source and call-path inspecti
 
 **Fresh live-model quality could not be measured:** Ollama's /api/tags and /api/ps both returned empty model lists. Scripted responses isolate harness behavior; they do not measure model intelligence.
 
-Evidence: [machine-readable results](evidence.json), [focused tests](focused.log), [full-suite timeout](pytest.log), [lint findings](ruff.log). The probe scripts in this directory run from the repository root using the repository's Python environment.
+Evidence: machine-readable results, focused tests, full-suite timeout and lint findings (raw files kept in git history at `cead4b7`). The probe scripts in this directory run from the repository root using the repository's Python environment.
 
 ## What works, and where the claims break
 
@@ -39,7 +39,7 @@ P0 means fix before relying on the affected safety mode. P1 means high-impact co
 
 **Fix:** compute one effective request policy before choosing the loop. Explicit deny/dry-run must precede convenience auto-approval. Intercept mutations before side effects. Test disk state through the default dispatcher for ordinary, composite, symbol and MCP mutations.
 
-Evidence: policy.deny and policy.dryrun in [evidence.json](evidence.json); [probe_policy.py](probe_policy.py).
+Evidence: policy.deny and policy.dryrun in `evidence.json` (git history); [probe_policy.py](probe_policy.py).
 
 ### F02 — P1: explicit read-only intent is not enforced
 

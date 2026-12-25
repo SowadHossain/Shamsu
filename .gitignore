@@ -5,15 +5,14 @@ venv/
 *.egg-info/
 .pytest_cache/
 .ruff_cache/
-.hallmark/tools/
-.hallmark/preview-state/
-.hallmark/before/
-.hallmark/after/
-.hallmark/*.log
-.hallmark/*-worktree.patch
-.hallmark/preview.py
-.hallmark/update_client.py
-.hallmark/stop-preview
+.coverage
+.hallmark/
+
+# Raw test and eval output. Saved locally for every task (see CLAUDE.md), not
+# published: it carries machine paths and usernames.
+/logs/
+/reports/**/*.log
+
 workspaces/
 
 # SHAMSU workspace-local runtime state. Keep placeholder dirs tracked, but do
