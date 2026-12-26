@@ -20,9 +20,11 @@ from shamsu.runtime import run_control
 from shamsu.tools.agent_tools import AgentToolRegistry
 from shamsu.types import RunStatus
 
+# Different lengths on purpose: Python reuses its compiled copy of a file whose
+# size and second of saving did not change, and a stand-in model is that fast.
 GOOD = "def add(a, b):\n    return a + b\n"
-BAD = "def add(a, b):\n    return a - b\n"
-ALSO_BAD = "def add(a, b):\n    return a * b\n"
+BAD = "def add(a, b):\n    return a - b  # adds\n"
+ALSO_BAD = "def add(a, b):\n    return a * b  # adds them\n"
 
 
 class Model:
