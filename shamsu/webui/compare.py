@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 
-from shamsu.control.store import LEASE_HEARTBEAT_SECONDS, MACHINE_LEASE_KEY
+from shamsu.control.slot import JobSlot
 from shamsu.llm.manager import OLLAMA_BASE_URL
 
 MAX_QUESTION_CHARS = 8_000
@@ -63,11 +63,13 @@ class Compare:
         with self._lock:
             if self._test and self._test["running"]:
                 raise ValueError("A comparison is already running.")
-            if not store.acquire_lease(MACHINE_LEASE_KEY, MACHINE_LEASE_KEY, "web", reentrant=False):
+            slot = JobSlot("web", store=store)
+            if not slot.take():
                 raise ValueError("Shamsu is working on a task. Try again when it is done.")
             order = list(models)
             secrets.SystemRandom().shuffle(order)
             self._stop.clear()
+            slot.on_lost = self._stop.set
             self._test = {
                 "question": question, "running": True, "picked": "",
                 "answers": [
@@ -76,7 +78,7 @@ class Compare:
                 ],
             }
             self._thread = threading.Thread(
-                target=self._run, args=(store, self._test), name="shamsu-compare", daemon=True,
+                target=self._run, args=(slot, self._test), name="shamsu-compare", daemon=True,
             )
             self._thread.start()
         return self.view()
@@ -98,14 +100,7 @@ class Compare:
         if self._thread is not None:
             self._thread.join(timeout=5)
 
-    def _run(self, store: Any, test: dict[str, Any]) -> None:
-        finished = threading.Event()
-
-        def beat() -> None:
-            while not finished.wait(LEASE_HEARTBEAT_SECONDS):
-                store.renew_lease(MACHINE_LEASE_KEY, MACHINE_LEASE_KEY)
-
-        threading.Thread(target=beat, name="shamsu-compare-beat", daemon=True).start()
+    def _run(self, slot: JobSlot, test: dict[str, Any]) -> None:
         try:
             for answer in test["answers"]:
                 if self._stop.is_set():
@@ -118,8 +113,7 @@ class Compare:
                 except Exception as exc:  # noqa: BLE001 - one model failing is a result
                     answer.update(state="failed", error=_reason(exc))
         finally:
-            finished.set()
-            store.release_lease(MACHINE_LEASE_KEY, MACHINE_LEASE_KEY)
+            slot.release()
             with self._lock:
                 test["running"] = False
 

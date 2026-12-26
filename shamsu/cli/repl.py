@@ -63,6 +63,7 @@ from shamsu.cli.session_commands import handle_logs as _modular_handle_logs
 from shamsu.cli.session_commands import handle_run as _modular_handle_run
 from shamsu.cli.session_commands import handle_runs as _modular_handle_runs
 from shamsu.context.manager import ContextBudgetManager
+from shamsu.control.slot import job_slot
 from shamsu.agents.task_execution_workflow import TaskExecutionResult, TaskExecutionWorkflow
 from shamsu.indexer.policy import walk_workspace_files
 from shamsu.llm.manager import LLMManager, LLMStalledError, ModelPullProgress
@@ -950,15 +951,16 @@ async def _handle_generate_prd(
     except ValueError as exc:
         console.print(f"[red]{exc}[/red]", soft_wrap=True)
         return
-    search, _uses_real_index = _build_search_agent(workspace, session_logger)
-    result = await FullDjangoPipeline(
-        workspace,
-        search=search,
-        session_logger=session_logger,
-        approval_func=lambda request: ask_approval(request, console=console),
-        long_running=is_long_running_enabled(workspace),
-        generate=_pipeline_generate(session_logger),
-    ).run(prd_path, target_dir=output_dir)
+    async with _one_job(workspace, console, session_logger):
+        search, _uses_real_index = _build_search_agent(workspace, session_logger)
+        result = await FullDjangoPipeline(
+            workspace,
+            search=search,
+            session_logger=session_logger,
+            approval_func=lambda request: ask_approval(request, console=console),
+            long_running=is_long_running_enabled(workspace),
+            generate=_pipeline_generate(session_logger),
+        ).run(prd_path, target_dir=output_dir)
     _print_full_pipeline_result(result, console)
 
 
@@ -4791,11 +4793,33 @@ async def _run_simple_chat(
     session_logger: SessionLogger | None = None,
     thinking_status: Any = None,
 ) -> None:
-    """Every request comes here: one conversation, a few tools, no routing.
+    """Every request comes here: one conversation, a few tools, no routing."""
+    async with _one_job(workspace, console, session_logger):
+        await _simple_chat_turn(
+            user_input, workspace, console, session_logger, thinking_status
+        )
 
-    Nothing runs before the model sees the message. It answers, and reaches for
-    a tool when it needs one.
-    """
+
+def _one_job(workspace: Path, console: Console, session_logger: SessionLogger | None) -> Any:
+    """Wait for whatever the web page, Telegram or another terminal is running."""
+
+    def say(text: str) -> None:
+        hint = " Press Ctrl+C to cancel." if text.startswith("Waiting") else ""
+        console.print(f"[yellow]{text}[/yellow][dim]{hint}[/dim]")
+
+    session_id = str(getattr(session_logger, "session_id", "") or "")
+    return job_slot("cli", workspace, session_id, say)
+
+
+async def _simple_chat_turn(
+    user_input: str,
+    workspace: Path,
+    console: Console,
+    session_logger: SessionLogger | None,
+    thinking_status: Any,
+) -> None:
+    """Nothing runs before the model sees the message. It answers, and reaches
+    for a tool when it needs one."""
     from rich.markdown import Markdown
 
     from shamsu.agents.chat_loop import _default_ollama_client
@@ -6401,21 +6425,22 @@ async def _handle_django_fix_tests(
 ) -> None:
     parts = user_input.split(maxsplit=2)
     project_dir = parts[2].strip() if len(parts) > 2 else "."
-    search, _uses_real_index = _build_search_agent(workspace, session_logger)
-    llm = _make_llm_manager(session_logger, console)
-    result = await ErrorFeedbackLoop(
-        workspace,
-        search=search,
-        llm=llm,
-        patch_engine=PatchEngine(
+    async with _one_job(workspace, console, session_logger):
+        search, _uses_real_index = _build_search_agent(workspace, session_logger)
+        llm = _make_llm_manager(session_logger, console)
+        result = await ErrorFeedbackLoop(
             workspace,
+            search=search,
+            llm=llm,
+            patch_engine=PatchEngine(
+                workspace,
+                session_logger=session_logger,
+                approval_manager=_make_approval_manager(workspace, session_logger, console),
+                action_ledger=get_current_run(),
+            ),
             session_logger=session_logger,
-            approval_manager=_make_approval_manager(workspace, session_logger, console),
-            action_ledger=get_current_run(),
-        ),
-        session_logger=session_logger,
-        long_running=is_long_running_enabled(workspace),
-    ).run(project_dir)
+            long_running=is_long_running_enabled(workspace),
+        ).run(project_dir)
     _print_django_test_result(result.final_result, console)
     if result.success:
         console.print(

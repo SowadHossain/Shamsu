@@ -4,6 +4,13 @@ All notable SHAMSU release changes are documented here.
 
 ## Unreleased
 
+### Fixed - two jobs running at once (2026-12-27)
+
+Only the web page waited for its turn. The terminal, Telegram and `shamsu run`
+now wait too, say "Waiting: the web page is running a job", and can be cancelled
+while they wait. If a Shamsu is closed or crashes halfway, the next job starts.
+For `shamsu run`, waiting counts against `--timeout`.
+
 ### Fixed - "done" while your tests fail (2026-12-27)
 
 After changing code, Shamsu runs your project's own tests. A failure used to be
