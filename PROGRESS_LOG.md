@@ -4,6 +4,18 @@ One entry per completed task, newest at the top. Raw model/test output lives in
 `logs/test-runs/<date>-<task>.log`. Since 2026-12-25 that folder is kept locally
 and not published; older logs are in git history at `cead4b7`.
 
+### 2026-12-27 - No longer says "done" while the project's tests fail
+Files edited: `shamsu/agents/{simple_chat,simple_tests}.py`,
+`shamsu/integrations/telegram/sessions.py`, `shamsu/webui/static/app.js`, `CHANGELOG.md`,
+`tests/{test_unfinished_when_tests_fail,test_web_views}.py`
+What changed: the tests ran after the model's last word and nobody read the result. A failure
+now goes back to the model for up to two more tries, inside the existing step and time limits.
+If it stays, the answer opens with "Not finished" and names the failing tests, on every
+surface. A missing runner, a refusal or a timeout counts as "not run", not as failing.
+Tests: 37 new ones, the turns using real pytest and a stand-in model; full suite on Windows, 3893 tests,
+3891 passed, 2 skipped, and the two files edited after it pass too. No real small model was run
+(Ollama is not installed here) | Log: logs/test-runs/2026-12-27-not-done-when-tests-fail.log
+
 ### 2026-12-26 - Fixed a broken fresh install, the terminal closing without Ollama, and red CI
 Files edited: `pyproject.toml`, `shamsu/context/budget.py`, `shamsu/cli/repl.py`,
 `shamsu/integrations/telegram/webhook.py`, `shamsu/tools/executor.py`,

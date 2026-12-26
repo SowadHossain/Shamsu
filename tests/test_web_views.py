@@ -14,9 +14,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from playwright.sync_api import expect, sync_playwright
 
+from shamsu.agents.simple_chat import NOT_FINISHED
 from shamsu.control.store import MACHINE_LEASE_KEY, ControlStore
 from shamsu.diagnostics.setup import DiagnosticsWorkspace
 from shamsu.runtime import hardware
+from shamsu.runtime.turn_stream import TurnEvent, TurnStream
 from shamsu.session.manager import SessionManager
 from shamsu.tools.agent_tools import AgentToolRegistry
 from shamsu.webui import api, compare, files, notes
@@ -556,3 +558,29 @@ def test_on_a_phone_the_message_box_keeps_its_height(page):
     expect(page.locator("#prompt")).to_be_visible()
     assert page.locator("#prompt").bounding_box()["height"] == tall
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_a_turn_whose_tests_fail_does_not_look_like_a_success(page, project):
+    session_id = SessionManager(project).create_session("Add totals").session_id
+    stream = TurnStream(project, session_id)
+    for seq, (kind, text) in enumerate(
+        [
+            ("turn.start", "add the total"),
+            ("tool.call", "write_file shop/cart.py"),
+            ("assistant", f"{NOT_FINISHED}\n\n- test_cart.py::test_total"),
+            ("turn.end", "not finished after 5s - 1 file changed - 1 test failing - steered 2 times"),
+        ],
+        start=1,
+    ):
+        stream.publish(
+            TurnEvent(seq=seq, kind=kind, text=text, turn_id="t1", session_id=session_id,
+                      workspace=str(project), source="web")
+        )
+    page.reload()
+    page.get_by_text("Add totals").first.click()
+
+    expect(page.locator(".sum")).to_have_text("Not finished after 5s, 1 file changed, 1 test failing")
+    expect(page.locator(".steps.bad")).to_have_count(1)
+    expect(page.locator("#conversation strong")).to_have_text(
+        "Not finished: the project's tests still fail."
+    )
