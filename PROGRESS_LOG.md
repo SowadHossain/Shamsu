@@ -15,8 +15,9 @@ back to an estimate. `/django fix-tests` and `/web` report a missing model serve
 closing the terminal. The Telegram receiver always answers a refused call. On Mac and Linux, a
 stopped background server is no longer listed as running, and a full path in a request is
 recognised. The web page no longer loads with dead buttons when the computer is busy (Windows
-refused its sixth connection). Five tests no longer depend on what is on one laptop.
-Tests: full suite on Windows, 3858 tests, 3856 passed, 2 skipped; the flaky receiver test failed
+refused its sixth connection), and starting it no longer waits for a network name lookup, which
+is slow on some Macs. Seven tests no longer depend on what is on one laptop.
+Tests: full suite on Windows, 3859 tests, 3857 passed, 2 skipped; the flaky receiver test failed
 28 of 150 runs before and 0 of 150 after | Log: logs/test-runs/2026-12-26-fresh-install-and-ci.log
 
 ### 2026-12-26 - Removed the old routing mode

@@ -1102,3 +1102,14 @@ def test_a_page_load_is_not_refused_while_the_server_is_busy() -> None:
         server.server_close()
 
     assert answers == ["ok"] * 12
+
+
+def test_starting_the_web_page_looks_up_no_network_name(monkeypatch) -> None:
+    def lookup(*_args):
+        raise AssertionError("a slow name lookup would hold up the page")
+
+    monkeypatch.setattr(socket, "getfqdn", lookup)
+    server = _QuietHTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)
+    server.server_close()
+
+    assert server.server_port == server.server_address[1] != 0

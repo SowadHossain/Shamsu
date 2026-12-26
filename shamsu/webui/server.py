@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import socketserver
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -71,6 +72,15 @@ class _QuietHTTPServer(ThreadingHTTPServer):
     # five made Windows refuse the sixth whenever this process was busy, and a
     # page that lost its script came up with dead buttons.
     request_queue_size = 128
+
+    def server_bind(self) -> None:
+        """Skip `http.server`'s lookup of this computer's network name.
+
+        Nothing here uses the name, and on CI's Macs the lookup held up every
+        server by many seconds before it could answer.
+        """
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def handle_error(self, request, client_address) -> None:  # noqa: D102
         if isinstance(sys.exc_info()[1], ConnectionError):
