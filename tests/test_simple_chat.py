@@ -529,7 +529,11 @@ def test_the_system_prompt_is_small_and_carries_no_prohibitions(tmp_path):
 
     prompt = simple_system_prompt(tmp_path)
 
-    assert count_tokens(prompt) < 640
+    # Without the folder's own name: macOS temporary folders are long enough to
+    # decide the result.
+    folder = tmp_path.resolve().as_posix()
+    assert folder in prompt
+    assert count_tokens(prompt.replace(folder, "/home/me/project")) < 640
     assert not re.search(r"(?im)^\s*[-*]\s", prompt), "no bullet wall"
     lowered = prompt.lower()
     assert "do not" not in lowered

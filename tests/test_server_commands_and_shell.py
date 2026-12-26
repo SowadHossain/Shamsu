@@ -190,7 +190,10 @@ def test_a_server_returns_promptly_and_keeps_serving(tmp_path: Path):
     runner = _runner(tmp_path)
 
     started = time.monotonic()
-    code, stdout, _ = runner.run("python -m http.server 8791", tmp_path)
+    # On 127.0.0.1, because http.server looks up its own host name between taking
+    # the port and answering on it. For the default address that seems to be what
+    # kept it silent for over a minute on CI's Macs.
+    code, stdout, _ = runner.run("python -m http.server 8791 --bind 127.0.0.1", tmp_path)
     elapsed = time.monotonic() - started
 
     assert code == 0, "a server that is still up is the SUCCESS case"
@@ -198,14 +201,12 @@ def test_a_server_returns_promptly_and_keeps_serving(tmp_path: Path):
     assert "still running" in stdout
 
     # ...and it is genuinely reachable, which is what the agent could never do.
-    # Retried: on macOS http.server looks up its own host name between taking the
-    # port and answering on it, which took over ten seconds in CI.
     from urllib.request import urlopen
 
-    deadline = time.monotonic() + 60
+    deadline = time.monotonic() + 30
     while True:
         try:
-            with urlopen("http://localhost:8791/hello.txt", timeout=10) as response:
+            with urlopen("http://127.0.0.1:8791/hello.txt", timeout=10) as response:
                 assert response.read().decode() == "it serves"
             break
         except OSError:
