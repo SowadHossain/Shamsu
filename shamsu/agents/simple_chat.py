@@ -91,7 +91,13 @@ from shamsu.agents.simple_outline import (
 from shamsu.agents.simple_prompt import simple_system_prompt
 from shamsu.safety.approval_context import get_approval_override
 from shamsu.safety.sandbox import SecurityError
-from shamsu.agents.simple_tests import detect_test_command
+from shamsu.agents.simple_tests import (
+    SuiteReport,
+    MAX_FAILING_NAMES,
+    detect_test_command,
+    failing_list,
+    read_suite_result,
+)
 from shamsu.agents.simple_verify import PROBLEM as VERIFY_PROBLEM
 from shamsu.agents.simple_verify import SKIPPED as VERIFY_SKIPPED
 from shamsu.agents.simple_verify import (
@@ -293,11 +299,18 @@ MAX_SILENT_RETRIES = 2
 # was "it parses", which is what let a 314-line class replaced by 45 lines be
 # reported as fine.
 #
-# ONCE per turn, at the end, and never mid-turn: a suite is slow, and a model
+# At the end, and never mid-turn: a suite is slow, and a model
 # part-way through building a file should not be handed a failure caused by the
 # half it has not written yet. That is the same mistake the "still being built"
 # exemption exists to avoid.
 SHAMSU_AUTOTEST_ENV = "SHAMSU_AUTO_TEST"
+
+#: How many times a failing suite is handed back to the model before the turn
+#: ends as not finished. Inside `max_rounds` and the time budget, never on top.
+MAX_TEST_REPAIRS = 2
+
+#: How an answer opens when the project's tests still fail. Telegram reads it.
+NOT_FINISHED = "**Not finished: the project's tests still fail.**"
 
 #: Suffixes worth running a suite for. A README or a config change does not
 #: earn the wall-clock cost of the project's test command.
@@ -2838,6 +2851,8 @@ class SimpleChatResult:
     #: off."); without this the surfaces above it had no way to know, so a turn
     #: whose own answer admitted it was incomplete was still badged SUCCESS.
     truncated: bool = False
+    #: The project's own tests failed the last time they ran this turn.
+    tests_failed: bool = False
 
 
 @dataclass
@@ -3124,6 +3139,11 @@ class SimpleChatLoop:
         # signals and neither reached any report.
         self._corrections_this_turn = 0
         self._elisions_this_turn = 0
+        # The last run of the project's own tests this turn, how often a failure
+        # was handed back, and how many tool calls had happened by then.
+        self._suite: SuiteReport | None = None
+        self._test_repairs = 0
+        self._calls_when_tested = 0
         # Whether anything this turn actually EXERCISED the code, and whether the
         # loop has already said so. Writing is not checking, and until now no
         # part of a turn knew the difference.
@@ -3223,6 +3243,8 @@ class SimpleChatLoop:
         started = time.perf_counter()
         self._turn_failures = []
         self._denied_this_turn = 0
+        self._suite = None
+        self._test_repairs = 0
         self._stop_event = threading.Event()
         stop_token = STOP_EVENT.set(self._stop_event)
         task = asyncio.current_task()
@@ -3271,7 +3293,7 @@ class SimpleChatLoop:
         # is incomplete must not be reported as finished.
         if result.stopped:
             status = "stopped"
-        elif result.truncated or self._denied_this_turn:
+        elif result.truncated or result.tests_failed or self._denied_this_turn:
             # A step the user refused did not happen, so this is not a success.
             status = "incomplete"
         else:
@@ -3289,8 +3311,10 @@ class SimpleChatLoop:
                 contract=self._contract_verdict(),
                 corrections=self._corrections_this_turn,
                 elisions=self._elisions_this_turn,
+                suite=self._suite,
             ),
             status=status,
+            tests=self._suite.state if self._suite is not None else "",
             contract=self._contract_verdict(),
             corrections=self._corrections_this_turn,
             elisions=self._elisions_this_turn,
@@ -3309,7 +3333,9 @@ class SimpleChatLoop:
         except Exception:  # noqa: BLE001 - a note must never fail a turn
             pass
         self._record_contract_state()
-        if self.action_ledger is not None and (result.error or result.stopped):
+        if self.action_ledger is not None and (
+            result.error or result.stopped or result.tests_failed
+        ):
             # Read by the run's outcome, and so by the exit code. Without it a
             # model that could not be reached was a successful run.
             self.action_ledger.log_event(
@@ -3666,13 +3692,11 @@ class SimpleChatLoop:
                         # models really do end turns this way, and re-asking
                         # just burns another 30s - so it is used as the answer.
                         self._activity("model only reasoned; using its thinking as the answer")
-                        self.state.append_assistant(turn.thinking)
-                        return SimpleChatResult(
-                            final=turn.thinking,
-                            rounds=round_index + 1,
-                            tool_calls=tool_calls,
-                            changed_files=tuple(dict.fromkeys(changed)),
-                        )
+                        if await self._tests_need_another_round(
+                            turn.thinking, changed, tool_calls, round_index, deadline
+                        ):
+                            continue
+                        return self._answer(turn.thinking, round_index + 1, tool_calls, changed)
                     if turn.thinking:
                         # Thinking that was CUT OFF. This is the case that put a
                         # sentence ending mid-word - "...means `window.asteroid"
@@ -3866,20 +3890,12 @@ class SimpleChatLoop:
                     text = self._out_of_room_message(text)
                     self._activity("reply hit the context limit; labelled it partial")
                 self._settle_unfinished()
-                if changed and self.verify_changes:
-                    # The turn is over and the writes have settled: this is the
-                    # one moment a suite run answers the question the syntax
-                    # check cannot. Before the assistant turn is appended, so a
-                    # failure lands in the thread ahead of the answer that
-                    # claimed success.
-                    await self._run_the_projects_tests(list(dict.fromkeys(changed)))
-                self.state.append_assistant(text)
-                return SimpleChatResult(
-                    final=text,
-                    rounds=round_index + 1,
-                    tool_calls=tool_calls,
-                    changed_files=tuple(dict.fromkeys(changed)),
-                    truncated=cut_off,
+                if await self._tests_need_another_round(
+                    text, changed, tool_calls, round_index, deadline, may_repair=not cut_off
+                ):
+                    continue
+                return self._answer(
+                    text, round_index + 1, tool_calls, changed, truncated=cut_off
                 )
 
             self.state.append_assistant(
@@ -3910,6 +3926,7 @@ class SimpleChatLoop:
                     rounds=round_index + 1,
                     tool_calls=tool_calls,
                     changed_files=tuple(dict.fromkeys(changed)),
+                    tests_failed=self._tests_failed(),
                 )
             if self._truncated_refusals >= MAX_TRUNCATED_WRITE_REFUSALS:
                 # The guard's exit. Three replies in a row cut off mid-write
@@ -8351,8 +8368,62 @@ class SimpleChatLoop:
         raw = os.environ.get(SHAMSU_AUTOTEST_ENV, "").strip().lower()
         return raw in {"0", "false", "no", "off"}
 
+    def _tests_failed(self) -> bool:
+        return self._suite is not None and self._suite.state == "failed"
+
+    async def _tests_need_another_round(
+        self,
+        text: str,
+        changed: list[str],
+        tool_calls: int,
+        round_index: int,
+        deadline: float,
+        *,
+        may_repair: bool = True,
+    ) -> bool:
+        """Test what the turn changed. True when a failure went back to the model.
+
+        The turn is over and the writes have settled: this is the one moment a
+        suite run answers the question the syntax check cannot.
+        """
+        if not changed or not self.verify_changes:
+            return False
+        # No tool call since the last run means the same result again, slowly.
+        acted = self._suite is None or tool_calls > self._calls_when_tested
+        if acted:
+            await self._run_the_projects_tests(list(dict.fromkeys(changed)))
+            self._calls_when_tested = tool_calls
+        if (
+            not self._tests_failed()
+            or not may_repair
+            or self._test_repairs >= MAX_TEST_REPAIRS
+            or round_index + 1 >= self.max_rounds
+            or time.monotonic() > deadline
+        ):
+            return False
+        self._test_repairs += 1
+        self._repair_streak += 1
+        self.state.append_assistant(text)
+        opening = (
+            "I ran the project's tests after your change and they fail"
+            if acted
+            else "The project's tests still fail and you have not changed anything since"
+        )
+        self._steer(
+            f"{opening}, so this is not finished.\n\n{failing_list(self._suite)}\n\n"
+            "The end of the test output is in the run_tests result above. Find the "
+            "cause and fix it now with patch_file or replace_symbol. Do not delete, "
+            "skip or weaken a test to make it pass. If a failure has nothing to do "
+            "with this request, leave it alone and say so."
+        )
+        self._activity(
+            "the project's tests fail; asked the model to fix it "
+            f"(try {self._test_repairs} of {MAX_TEST_REPAIRS})"
+        )
+        return True
+
     async def _run_the_projects_tests(self, written: list[str]) -> None:
-        """Run the project's own tests once, and put the result in the thread.
+        """Run the project's own tests, and put the result in the thread.
 
         The harness's whole thesis is evidence over claims, and until now the
         only evidence it gathered without being asked was that the file parsed.
@@ -8361,7 +8432,8 @@ class SimpleChatLoop:
 
         Deliberately narrow, because a test run is the most expensive thing the
         loop can do on its own initiative:
-          * once per turn, after the writes are done - not per write;
+          * after the writes are done - not per write - and again only after a
+            failure was handed back and something was done about it;
           * only when a SOURCE file changed, so a README does not trigger it;
           * only when detection is confident, never a guess at a command;
           * skipped entirely if the syntax check already failed, because the
@@ -8371,8 +8443,7 @@ class SimpleChatLoop:
             "still being built" exemption exists.
 
         The result is appended as an ordinary tool message, like the syntax
-        verdict, so a failure is information the model acts on next round
-        rather than a separate repair phase.
+        verdict, and kept in `_suite`, which decides whether the turn may end.
         """
         if self._auto_test_disabled() or self._unfinished:
             return
@@ -8385,14 +8456,34 @@ class SimpleChatLoop:
         result = await asyncio.to_thread(
             self._execute, "run_command", {"command": found.command}
         )
+        ran = result.data if isinstance(result.data, dict) else {}
+        report = read_suite_result(
+            found.command,
+            result.ok,
+            ran.get("exit_code"),
+            str(ran.get("stdout") or ""),
+            str(ran.get("stderr") or ""),
+        )
+        # A run that could not happen does not take back a failure that did.
+        if report.state != "not_run" or not self._tests_failed():
+            self._suite = report
+        data: dict[str, Any] = {
+            "auto": True, "command": found.command, "ok": bool(result.ok), "tests": report.state,
+        }
+        if report.reason:
+            data["reason"] = report.reason
+            self._activity(f"could not run the project's tests: {report.reason}")
+        if report.state == "failed":
+            data["failing"] = list(report.failing[:MAX_FAILING_NAMES])
+            data["output"] = report.output
         payload = ToolResult(
             result.ok,
             f"Ran `{found.command}` ({found.reason}).{chr(10) * 2}"
             + _first_line(result.message or ""),
-            {"auto": True, "command": found.command, "ok": bool(result.ok)},
+            data,
         )
         self.state.append_tool("", "run_tests", _budgeted(payload.to_json(), self._ceiling()))
-        self._trace("simple.autotest", found.command, {"ok": bool(result.ok)})
+        self._trace("simple.autotest", found.command, {"ok": bool(result.ok), "tests": report.state})
 
     def _record_evidence(
         self, user_input: str, result: SimpleChatResult, duration: float
@@ -8794,6 +8885,11 @@ class SimpleChatLoop:
         truncated: bool = False,
     ) -> SimpleChatResult:
         self._settle_unfinished()
+        if self._tests_failed():
+            message += (
+                "\n\nThe project's tests were still failing when I last ran them:\n\n"
+                + failing_list(self._suite)
+            )
         self.state.append_assistant(message)
         return SimpleChatResult(
             final=message,
@@ -8803,6 +8899,34 @@ class SimpleChatLoop:
             stopped=True,
             error=error,
             truncated=truncated,
+            tests_failed=self._tests_failed(),
+        )
+
+    def _answer(
+        self,
+        text: str,
+        rounds: int,
+        tool_calls: int,
+        changed: list[str],
+        *,
+        truncated: bool = False,
+    ) -> SimpleChatResult:
+        """The model's answer, which never reads as done over a failing suite."""
+        if self._tests_failed():
+            text = (
+                f"{NOT_FINISHED}\n\n{failing_list(self._suite)}\n\n"
+                "The changes are still in place. I did not check whether these tests "
+                "already failed before them.\n\n"
+                f"What the model said about its work:\n\n{text}"
+            )
+        self.state.append_assistant(text)
+        return SimpleChatResult(
+            final=text,
+            rounds=rounds,
+            tool_calls=tool_calls,
+            changed_files=tuple(dict.fromkeys(changed)),
+            truncated=truncated,
+            tests_failed=self._tests_failed(),
         )
 
     def _publish(self, kind: str, text: str = "", **data: Any) -> None:
@@ -9054,6 +9178,7 @@ def _turn_verdict(
     contract: str = "",
     corrections: int = 0,
     elisions: int = 0,
+    suite: SuiteReport | None = None,
 ) -> str:
     """The one line a surface shows where the live footer used to tick.
 
@@ -9068,7 +9193,11 @@ def _turn_verdict(
     """
     seconds = max(0, int(elapsed))
     spent = f"{seconds // 60}m{seconds % 60:02d}s" if seconds >= 60 else f"{seconds}s"
-    verdict = "stopped after" if stopped else "done in"
+    tests = suite.state if suite is not None else ""
+    if stopped:
+        verdict = "stopped after"
+    else:
+        verdict = "not finished after" if tests == "failed" else "done in"
     parts = [f"{verdict} {spent}"]
     count = len(dict.fromkeys(changed))
     if count:
@@ -9077,6 +9206,15 @@ def _turn_verdict(
         # Only worth saying alongside something that went wrong. On a plain
         # question-and-answer turn "no files changed" is not news.
         parts.append("no files changed")
+    if tests == "failed":
+        broken = len(suite.failing)
+        parts.append(
+            f"{broken} test{'s' if broken != 1 else ''} failing" if broken else "tests failing"
+        )
+    elif tests == "passed":
+        parts.append("tests passed")
+    elif tests:
+        parts.append(f"tests not run: {suite.reason}")
     if failures:
         parts.append(f"{failures} tool call{'s' if failures != 1 else ''} failed")
     if denied:

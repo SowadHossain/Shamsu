@@ -289,7 +289,7 @@ class LocalShamsuSessionGateway:
             # It also restores `get_approval_override()`, which only that
             # wrapper consults - the same omission that took
             # `run_command_verify` from 3/3 to 0/3 when the CLI had it.
-            from shamsu.agents.simple_chat import build_simple_tools
+            from shamsu.agents.simple_chat import NOT_FINISHED, build_simple_tools
 
             tools = build_simple_tools(
                 self.workspace,
@@ -309,7 +309,11 @@ class LocalShamsuSessionGateway:
             final = self._run_simple(text, logger, tools, ledger, progress, metadata)
             ledger.record_final_response(final)
             finish_current_run(self.workspace, ledger)
-            progress.done("SHAMSU finished the task.")
+            progress.done(
+                "SHAMSU stopped: the project's tests still fail."
+                if final.startswith(NOT_FINISHED)
+                else "SHAMSU finished the task."
+            )
             summary = action_store.load_summary(self.workspace, ledger.run_id) or {}
             manifest = action_store.load_manifest(self.workspace, ledger.run_id) or {}
             return RoutedMessageResult(
@@ -411,7 +415,10 @@ class LocalShamsuSessionGateway:
             # session as "feedback" to a run that is not there any more.
             complete_run(run_id, RunStatus.FAILED, "Turn ended without finishing.")
             raise
-        complete_run(run_id, RunStatus.COMPLETED, "Turn finished.")
+        if result.tests_failed:
+            complete_run(run_id, RunStatus.FAILED, "The project's tests still fail.")
+        else:
+            complete_run(run_id, RunStatus.COMPLETED, "Turn finished.")
         return result.final
 
     def _attach_turn_card(self, stream, prompt: str, metadata) -> Any:

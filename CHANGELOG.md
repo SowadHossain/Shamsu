@@ -4,6 +4,15 @@ All notable SHAMSU release changes are documented here.
 
 ## Unreleased
 
+### Fixed - "done" while your tests fail (2026-12-27)
+
+After changing code, Shamsu runs your project's own tests. A failure used to be
+noted and then ignored. It now goes back to the model, which gets up to two more
+tries, and if the tests still fail the answer opens with "Not finished" and names
+them. The terminal, web page, Telegram and the exit code of `shamsu run` agree.
+Tests that could not run are reported as not run, not as failing.
+`SHAMSU_AUTO_TEST=0` still turns the check off.
+
 ### Fixed - fresh installs, and commands without a model server (2026-12-26)
 
 A fresh install picked up `tokenizers` 1.0, which removed the call used to count

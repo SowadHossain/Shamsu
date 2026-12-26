@@ -561,8 +561,8 @@ function readVerdict(verdict) {
   const plain = rest
     .filter((part) => !technical.includes(part))
     .map((part) => part.replace(/tool call(s?) failed/, "step$1 failed"));
-  const time = head.match(/^(done in|stopped after) (.+)$/);
-  const start = time ? `${time[1] === "done in" ? "Worked for" : "Stopped after"} ${time[2]}` : sentence(head);
+  const time = head.match(/^(done in|stopped after|not finished after) (.+)$/);
+  const start = time ? `${time[1] === "done in" ? "Worked for" : sentence(time[1])} ${time[2]}` : sentence(head);
   return {
     text: [start, ...plain].join(", "),
     bad: !time || time[1] !== "done in" || plain.some((part) => /failed|not allowed|cut off/.test(part)),
