@@ -9,10 +9,11 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import socket
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -26,6 +27,7 @@ from shamsu.integrations.telegram.service import TelegramService, poller_status
 from shamsu.integrations.telegram.transport import TelegramBotApiTransport
 from shamsu.integrations.telegram.webhook import (
     CloudflaredQuickTunnel,
+    LocalHTTPServer,
     TelegramWebhookError,
     check_public_address,
 )
@@ -36,7 +38,7 @@ ELSEWHERE = "https://someone-else.example/hook"
 
 #: Run as `python tunnel --url <local address>`, the way cloudflared is run.
 TUNNEL = '''
-import sys, urllib.error, urllib.request
+import socketserver, sys, urllib.error, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 class Forward(BaseHTTPRequestHandler):
@@ -55,8 +57,9 @@ class Forward(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+ThreadingHTTPServer.server_bind = socketserver.TCPServer.server_bind  # no slow name lookup
 server = ThreadingHTTPServer(("127.0.0.1", 0), Forward)
-print(f"INF https://shamsu-{server.server_port}.trycloudflare.com", flush=True)
+print(f"INF https://shamsu-{server.server_address[1]}.trycloudflare.com", flush=True)
 print("INF Registered tunnel connection", flush=True)
 server.serve_forever()
 '''
@@ -113,7 +116,7 @@ class Telegram:
                 self.end_headers()
                 self.wfile.write(data)
 
-        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.http = LocalHTTPServer(("127.0.0.1", 0), Handler)
         self.api = f"http://127.0.0.1:{self.http.server_port}"
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
 
@@ -224,6 +227,18 @@ def run(line: Line, scenario) -> None:
             await line.service.stop()
 
     asyncio.run(asyncio.wait_for(whole(), 60))
+
+
+def test_opening_the_receiver_looks_up_no_network_name(line, monkeypatch):
+    def lookup(*_args):
+        raise AssertionError("on some Macs this holds up the start by half a minute")
+
+    monkeypatch.setattr(socket, "getfqdn", lookup)
+
+    async def scenario():
+        assert line.state() == "connected"
+
+    run(line, scenario)
 
 
 def test_a_message_arrives_and_nothing_is_polled(line, telegram):

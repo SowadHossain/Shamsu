@@ -12,11 +12,12 @@ test_telegram_diagnostics,test_telegram_install_scope,test_telegram_files,test_w
 What changed: polling is removed. The bot now checks its connection every 30 seconds, opens a new
 tunnel when it drops, and tells Telegram the new address without dropping waiting messages. It
 reports, and does not fight, another program using the same bot. The address and the header now use
-different secrets, and neither is shown. Also fixed: after one failed start, every later try failed.
+different secrets, and neither is shown. Also fixed: after one failed start, every later try failed, and the
+receiver started with a name lookup that takes over 30 seconds on some Macs (seen online).
 Not changed: a message is still lost if Shamsu crashes while handling it (needs approval).
-Tests: 16 new ones with a real tunnel process against a local stand-in for Telegram; 10 of the first
+Tests: 17 new ones with a real tunnel process against a local stand-in for Telegram; 10 of the first
 15 fail with the watcher and the retry fix taken out; no real bot and no real cloudflared;
-full suite 3,944: 3,942 passed, 2 skipped | Log: logs/test-runs/2026-12-27-telegram-webhook-only.log
+full suite 3,944: 3,942 passed, 2 skipped (before the name lookup fix, then the Telegram tests again) | Log: logs/test-runs/2026-12-27-telegram-webhook-only.log
 
 ### 2026-12-27 - Files sent through Telegram arrive, and the model knows where they are
 Files edited: `shamsu/integrations/telegram/{files,transport,controller,service}.py`,

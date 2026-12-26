@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import socketserver
 import subprocess
 import threading
 import time
@@ -121,6 +122,14 @@ class CloudflaredQuickTunnel:
                 self._connected.set()
 
 
+class LocalHTTPServer(ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        """Skip the lookup of this computer's name. It is not used, and on some
+        Macs it takes longer than half a minute."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 class TelegramWebhookServer:
     """Receive Telegram updates on localhost and hand them to the service loop."""
 
@@ -142,7 +151,7 @@ class TelegramWebhookServer:
         self.process_update = process_update
         self.process_timeout = process_timeout
         handler = self._handler()
-        self._server = ThreadingHTTPServer((host, int(port)), handler)
+        self._server = LocalHTTPServer((host, int(port)), handler)
         self.port = int(self._server.server_port)
         self._thread: threading.Thread | None = None
 
