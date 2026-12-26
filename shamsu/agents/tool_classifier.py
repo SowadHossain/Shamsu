@@ -225,29 +225,6 @@ def classify_request(message: str) -> Classification:
     return Classification(top_name, confidence, scores)
 
 
-#: Verbs that mean WORK whatever else the sentence contains. Matched on word
-#: boundaries, and used to force `write` into the roster rather than to pick a
-#: winner - the scorer stays in charge of ranking.
-#:
-#: The failure this closes: the scorer weighs domain NOUNS as heavily as intent
-#: verbs. "implement the search endpoint" scored `search` 3.0 against `write`
-#: 1.0 - the noun "search" both won its own category and subtracted 1.5 from
-#: write - so a request to build an endpoint arrived with every read tool and
-#: no way to write one. Same shape as "run the tests and fix whatever fails",
-#: where `run` 6.0 beat `write` 3.0 and `fix` was in the sentence.
-#:
-#: PRIORITY above already records why this direction is the safe one: a
-#: write-shaped request handed read tools cannot act at all, while a read-shaped
-#: request handed write tools simply does not use them.
-_UNAMBIGUOUS_CHANGE = re.compile(
-    r"\b(implement|fix|fixes|fixed|rewrite|refactor|rename|patch|replace|"
-    r"create|delete|remove|append|insert|"
-    r"build|builds|make|makes|"
-    r"add|adds|update|updates|write|writes)\b",
-    re.IGNORECASE,
-)
-
-
 def categories_for(message: str) -> tuple[str, ...]:
     """The categories worth sending for this request, widest-first.
 

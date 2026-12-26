@@ -3,12 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from shamsu.action_ledger.context import clear_current_run, set_current_run
-from shamsu.action_ledger.ledger import start_run
-from shamsu.agents.task_harness import append_task_handoff, build_task_plan
 from shamsu.retriever.documents import DocumentStore
 from shamsu.tools.agent_tools import AgentToolRegistry
-from shamsu.types import RoutingDecision
 
 
 def _register_large_manual(tmp_path: Path, *, approval=True) -> tuple[AgentToolRegistry, dict]:
@@ -238,38 +234,6 @@ def test_summary_is_bounded_and_samples_late_document_chunks(tmp_path: Path):
     assert summary.covered_chunks > 1
     assert "value-15" in summary.text
     assert all("Long Guide" in citation for citation in summary.citations)
-
-
-def test_named_document_context_is_injected_and_logged(tmp_path: Path, monkeypatch):
-    monkeypatch.setenv("SHAMSU_SEMANTIC_SEARCH", "0")
-    registry, _ = _register_large_manual(tmp_path)
-    ledger = start_run(tmp_path, "Implement Acme Platform webhook verification")
-    set_current_run(ledger)
-    try:
-        decision = RoutingDecision(intent="code_edit", complexity="single", confidence=1.0)
-        plan = build_task_plan(
-            decision,
-            "Implement Acme Platform webhook verification",
-            workspace=tmp_path,
-        )
-        rendered = append_task_handoff(
-            "Implement Acme Platform webhook verification",
-            plan,
-        )
-    finally:
-        clear_current_run()
-
-    assert registry.document_store.load_all()
-    assert "## Registered Document Evidence" in rendered
-    assert "HMAC-SHA256" in rendered
-    assert "has already been retrieved from the source" in rendered
-    assert "do not read the original document again" in rendered
-    events = [
-        json.loads(line)
-        for line in ledger.events_path.read_text(encoding="utf-8").splitlines()
-    ]
-    injected = next(event for event in events if event["type"] == "document_context_injected")
-    assert injected["chunks"][0]["citation"]
 
 
 def test_denied_large_document_registration_writes_nothing(tmp_path: Path):

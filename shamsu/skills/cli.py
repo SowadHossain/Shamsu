@@ -9,8 +9,11 @@ from rich.panel import Panel
 from rich.table import Table
 
 from shamsu.skills.loader import discover_skills, skills_mode_from_env
-from shamsu.skills.selector import render_skill_context, select_skills_for_task
 from shamsu.skills.types import SkillCatalog
+
+
+#: Only for the preview. A real turn's budget depends on the model's window.
+EXPLAIN_BUDGET_TOKENS = 2000
 
 
 def handle_skills_command(user_input: str, workspace: Path, console: Console) -> None:
@@ -89,17 +92,14 @@ def _print_skill_explanation(
     catalog: SkillCatalog,
     console: Console,
 ) -> None:
-    selection = select_skills_for_task(workspace, prompt, catalog=catalog)
-    if not selection.selected:
-        console.print("[dim]No skills selected for that prompt.[/dim]")
+    mode = skills_mode_from_env()
+    if mode != "on":
+        console.print(f"[dim]Skills are {mode} (SHAMSU_SKILLS), so none are used.[/dim]")
         return
-    table = Table(title=f"Skill Selection (mode: {selection.mode})")
-    table.add_column("Skill")
-    table.add_column("Score")
-    table.add_column("Why")
-    for item in selection.selected:
-        table.add_row(item.skill.name, f"{item.score:.1f}", "; ".join(item.reasons))
-    console.print(table)
-    context = render_skill_context(selection)
-    if context:
-        console.print(Panel(context, title="Rendered Skill Context", border_style="cyan"))
+    from shamsu.agents.simple_skills import render_skill
+
+    text = render_skill(workspace, prompt, EXPLAIN_BUDGET_TOKENS)
+    if text:
+        console.print(Panel(text, title="Added to that request", border_style="cyan"))
+    else:
+        console.print("[dim]No skill matches that prompt closely enough to be added.[/dim]")

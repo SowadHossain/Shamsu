@@ -2,20 +2,12 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
 from typing import Any
 
 from rich.console import Console
 
 from shamsu.safety.commands import redact
 from shamsu.session.manager import SessionLogger
-
-
-@dataclass
-class ProgressEvent:
-    kind: str
-    message: str
-    payload: dict[str, Any]
 
 
 class ProgressReporter:
@@ -108,66 +100,6 @@ class ProgressReporter:
                 safe_message,
                 workflow_id="progress",
             )
-
-
-def summarize_tool_args(tool_name: str, arguments: dict[str, Any]) -> str:
-    if tool_name == "read_file":
-        return f"file={arguments.get('filepath', '?')}"
-    if tool_name == "write_file":
-        content = str(arguments.get("content", ""))
-        return f"file={arguments.get('filepath', '?')}, chars={len(content)}"
-    if tool_name == "run_command":
-        return f"command={arguments.get('command', '?')}"
-    if tool_name == "search_index":
-        return f"query={arguments.get('query', '?')}"
-    if tool_name == "list_files":
-        return f"path={arguments.get('path', '.')}"
-    if tool_name == "find_file":
-        return f"query={arguments.get('query', '?')}"
-    if tool_name == "grep_files":
-        return f"query={arguments.get('query', '?')}, path={arguments.get('path', '.')}"
-    if tool_name == "ask_user":
-        return f"question={_truncate(str(arguments.get('question', '?')), 80)}"
-    return ", ".join(f"{key}={_truncate(str(value), 80)}" for key, value in arguments.items())
-
-
-def summarize_tool_result(result: Any) -> str:
-    ok = bool(getattr(result, "ok", False))
-    message = str(getattr(result, "message", ""))
-    data = getattr(result, "data", {}) or {}
-    if isinstance(data, dict):
-        if "exit_code" in data:
-            stdout = str(data.get("stdout") or data.get("stderr") or "")
-            return f"exit={data.get('exit_code')}, {message}; {_important_excerpt(stdout)}"
-        if "lines_added" in data or "lines_removed" in data:
-            # write_file / edit_file already put "+A -B lines (lines X-Y)" in the
-            # message; surface it verbatim rather than duplicating the counts.
-            return message
-        if "content" in data:
-            return f"{message} (read {len(str(data.get('content', '')).splitlines())} lines)"
-        if "results" in data:
-            return f"{message} ({len(data.get('results') or [])} results)"
-        if "candidates" in data:
-            candidates = data.get("candidates") or []
-            preview = ", ".join(str(item) for item in candidates[:3])
-            return f"{message}{(' - ' + preview) if preview else ''}"
-        if "matches" in data:
-            matches = data.get("matches")
-            count = matches if isinstance(matches, int) else len(matches or [])
-            return f"{message} ({count} matches)"
-        if "listing" in data:
-            return f"{message}"
-    return message or ("ok" if ok else "failed")
-
-
-def _important_excerpt(text: str, limit: int = 220) -> str:
-    lines = [line.strip() for line in redact(text).splitlines() if line.strip()]
-    interesting = [
-        line for line in lines
-        if any(token in line.lower() for token in ("error", "failed", "traceback", "ts", "exception"))
-    ]
-    chosen = interesting[:3] or lines[:2]
-    return _truncate(" | ".join(chosen), limit)
 
 
 def _compact_payload(payload: dict[str, Any]) -> dict[str, Any]:

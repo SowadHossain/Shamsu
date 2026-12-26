@@ -1142,16 +1142,6 @@ def _looks_like_path(text: str) -> bool:
     return "/" in text or "\\" in text or bool(re.search(r"\.\w{1,8}$", text))
 
 
-def tool_call_to_message_dict(call: ToolCall) -> dict[str, Any]:
-    """Render a :class:`ToolCall` back into the ``{"id", "function": {...}}``
-    dict shape the loops / Ollama message history expect. Shared by every loop so
-    there is one round-trip, not one per loop."""
-    return {
-        "id": call.id or call.name,
-        "function": {"name": call.name, "arguments": call.arguments},
-    }
-
-
 def strip_reasoning(content: str) -> str:
     """Return *content* with any ``<think>...</think>`` reasoning removed — the
     visible text only. For non-tool outputs (e.g. a unified diff) where a

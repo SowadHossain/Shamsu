@@ -3,25 +3,6 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from enum import Enum
-from typing import Any
-
-
-class TimeoutCategory(str, Enum):
-    CONNECT_TIMEOUT = "CONNECT_TIMEOUT"
-    FIRST_TOKEN_TIMEOUT = "FIRST_TOKEN_TIMEOUT"
-    TOKEN_IDLE_TIMEOUT = "TOKEN_IDLE_TIMEOUT"
-    TOTAL_GENERATION_TIMEOUT = "TOTAL_GENERATION_TIMEOUT"
-    TOOL_TIMEOUT = "TOOL_TIMEOUT"
-    STEP_TIMEOUT = "STEP_TIMEOUT"
-    TASK_TIMEOUT = "TASK_TIMEOUT"
-
-
-class ShamsuTimeoutError(TimeoutError):
-    def __init__(self, category: TimeoutCategory, seconds: float, message: str = "") -> None:
-        self.category = category
-        self.seconds = float(seconds)
-        super().__init__(message or f"{category.value} after {seconds:.0f}s")
 
 
 @dataclass(frozen=True)
@@ -67,15 +48,6 @@ class TimeoutConfig:
             "task_timeout": self.task_timeout,
             "min_model_call_seconds": self.min_model_call_seconds,
         }
-
-
-def timeout_failure_detail(category: TimeoutCategory, *, seconds: float, layer: str, **extra: Any) -> dict[str, Any]:
-    return {
-        "timeout_category": category.value,
-        "timeout_seconds": float(seconds),
-        "timeout_layer": layer,
-        **extra,
-    }
 
 
 def _env_float(name: str, default: float) -> float:

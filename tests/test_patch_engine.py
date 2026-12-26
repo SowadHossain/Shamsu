@@ -386,6 +386,25 @@ def test_apply_restores_backup_on_context_mismatch(tmp_path):
     assert second.read_text(encoding="utf-8") == "actual = 1\n"
 
 
+def test_a_failed_patch_leaves_no_new_file_behind(tmp_path):
+    """The first file is created, the second does not match: both are undone."""
+    target = tmp_path / "app" / "models.py"
+    target.parent.mkdir()
+    target.write_text("something else entirely\n", encoding="utf-8")
+    diff = """--- /dev/null
++++ b/app/new.py
+@@ -0,0 +1 @@
++CREATED = True
+""" + VALID_DIFF
+    engine = PatchEngine(tmp_path, approval_func=lambda request: True)
+
+    result = engine.apply_result(diff, tmp_path)
+
+    assert result.ok is False
+    assert not (tmp_path / "app" / "new.py").exists()
+    assert target.read_text(encoding="utf-8") == "something else entirely\n"
+
+
 def test_apply_creates_new_file_inside_workspace(tmp_path):
     diff = """--- /dev/null
 +++ b/pkg/new_file.py

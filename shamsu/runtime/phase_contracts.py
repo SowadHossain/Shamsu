@@ -52,19 +52,6 @@ READ_TOOLS = frozenset(
     }
 )
 
-FILE_MUTATION_TOOLS = frozenset(
-    {
-        "file.patch",
-        "edit_file",
-        "append_file",
-        "write_file",
-        "move_file",
-        "delete_file",
-        "request_scope_expansion",
-        "scope.expand",
-    }
-)
-
 GIT_MUTATION_TOOLS = frozenset(
     {
         "git.checkpoint",
@@ -382,37 +369,6 @@ def evaluate_phase_tool_policy(
         )
 
     return PhasePolicyDecision(True, requested, current_phase, allowed_tools)
-
-
-def phase_for_step(
-    *,
-    allowed_tools: list[str] | tuple[str, ...],
-    required_evidence: list[str] | tuple[str, ...],
-    approval_required: bool,
-    risk_level: str | None,
-) -> ExecutionPhase:
-    tools = {str(tool) for tool in allowed_tools}
-    evidence = {str(item) for item in required_evidence}
-    if tools & FILE_MUTATION_TOOLS:
-        return ExecutionPhase.REPAIR if normalize_risk(risk_level) == "high" else ExecutionPhase.AUTHOR
-    if any(
-        item
-        in {
-            "test_passed",
-            "typecheck_passed",
-            "lint_passed",
-            "build_passed",
-            "service_healthy",
-            "migration_passed",
-            "smoke_test_passed",
-            "git_diff_reviewed",
-        }
-        for item in evidence
-    ):
-        return ExecutionPhase.VERIFY
-    if approval_required:
-        return ExecutionPhase.PLAN
-    return ExecutionPhase.EXPLORE
 
 
 def _matches_tool(tool_name: str, allowed: set[str] | frozenset[str]) -> bool:

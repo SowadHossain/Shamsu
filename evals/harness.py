@@ -7,7 +7,7 @@ answer mentions Y) — never the model's self-report. It emits a BENCHMARK-style
 pass-rate table so a prompt/loop change shows up as an eval delta.
 
 The runner is dependency-injected: pass a fake ``driver`` to unit-test the
-framework without Ollama; the default driver drives ``AgentChatLoop`` against the
+framework without Ollama; the default driver sends real requests to the
 active model tier (see ``evals/__main__.py`` for the live baseline runner).
 """
 from __future__ import annotations
@@ -557,8 +557,7 @@ async def full_request_driver(workspace: Path, case: EvalCase) -> str:
     return result.final_response
 
 
-# Compatibility for callers that imported the old name. The implementation is
-# intentionally the full dispatcher now, not AgentChatLoop in isolation.
+# Compatibility for callers that imported the old name.
 chat_loop_driver = full_request_driver
 
 

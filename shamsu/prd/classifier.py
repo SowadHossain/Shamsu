@@ -1,10 +1,8 @@
 """PRD archetype classification for the v2.2 generation registry."""
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 
-from shamsu.llm.manager import LLMManager
 from shamsu.types import Archetype, ParsedPRD
 
 
@@ -13,20 +11,6 @@ class ArchetypeDecision:
     archetype: Archetype
     confidence: float
     reason: str = ""
-
-
-ARCHETYPE_JSON_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "archetype": {
-            "type": "string",
-            "enum": [item.value for item in Archetype],
-        },
-        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
-        "reason": {"type": "string"},
-    },
-    "required": ["archetype", "confidence"],
-}
 
 
 def classify_archetype(parsed: ParsedPRD) -> ArchetypeDecision:
@@ -117,37 +101,6 @@ def classify_archetype(parsed: ParsedPRD) -> ArchetypeDecision:
     if confidence < 0.55:
         return ArchetypeDecision(Archetype.GENERIC_WEB, confidence, "Classification was ambiguous.")
     return ArchetypeDecision(winner, confidence, f"Matched {winner.value} PRD signals.")
-
-
-async def classify_archetype_with_llm(
-    parsed: ParsedPRD,
-    manager: LLMManager | None = None,
-) -> ArchetypeDecision:
-    deterministic = classify_archetype(parsed)
-    if deterministic.confidence >= 0.65:
-        return deterministic
-    manager = manager or LLMManager()
-    prompt = (
-        "Classify this PRD into exactly one SHAMSU archetype enum. "
-        "Return JSON only.\n\n"
-        f"Title: {parsed.title}\n\n{parsed.raw_text[:6000]}"
-    )
-    raw = await manager._generate(
-        manager.router_model,
-        "You classify PRDs into SHAMSU archetypes. Output JSON only.",
-        prompt,
-        temperature=0.0,
-        json_schema=ARCHETYPE_JSON_SCHEMA,
-    )
-    try:
-        data = json.loads(raw)
-        return ArchetypeDecision(
-            Archetype(data.get("archetype", Archetype.GENERIC_WEB.value)),
-            float(data.get("confidence", 0.5)),
-            str(data.get("reason", "")),
-        )
-    except (TypeError, ValueError, json.JSONDecodeError):
-        return deterministic
 
 
 def _score(text: str, *keywords: str) -> int:

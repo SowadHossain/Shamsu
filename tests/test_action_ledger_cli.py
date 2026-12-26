@@ -181,6 +181,7 @@ def test_logs_command_points_at_human_report_and_the_detail_level(tmp_path: Path
     from shamsu.cli.session_commands import handle_logs
 
     console, output = _console()
+    console.width = 1000  # a long temp folder would wrap in the middle of a file name
     handle_logs("logs", tmp_path, console)
     output = output.getvalue()
 

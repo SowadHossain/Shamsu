@@ -69,6 +69,7 @@ class QueuedRunner:
         self.surface = surface
         self.broker = broker or SharedApprovalBroker(self.store)
         self._workers: dict[tuple[str, str], threading.Thread] = {}
+        self._turns: dict[tuple[str, str], Any] = {}
         self._lock = threading.Lock()
         self._stopping = threading.Event()
         self._scheduler: threading.Thread | None = None
@@ -141,6 +142,12 @@ class QueuedRunner:
             reason=self._busy_reason(workspace, session_id, depth),
         )
 
+    def cancel(self, workspace: Path | str, session_id: str) -> bool:
+        """Stop this thread's turn. False when this process is not running one."""
+        with self._lock:
+            loop = self._turns.get((str(Path(workspace).resolve()), session_id))
+        return bool(loop is not None and loop.cancel())
+
     def _busy_reason(self, workspace: Path | str, session_id: str, depth: int) -> str:
         holder = self.store.lease_holder(workspace, session_id)
         if holder is not None:
@@ -209,6 +216,9 @@ class QueuedRunner:
                 try:
                     self._run_one(workspace, session_id, item)
                     self.store.finish(item.queue_id, DONE)
+                except asyncio.CancelledError:
+                    # Stopped by the user. The loop has already said so.
+                    self.store.finish(item.queue_id, CANCELLED)
                 except Exception as exc:  # noqa: BLE001 - one bad turn is not the queue
                     self.store.finish(item.queue_id, CANCELLED)
                     self._announce_failure(workspace, session_id, exc)
@@ -266,11 +276,14 @@ class QueuedRunner:
 
         manager = SessionManager(workspace)
         logger = manager.resume_session(session_id)
+        # Named here, on the logger the turn itself writes through: a second
+        # copy of the metadata would be overwritten when the turn saves its own.
+        manager.maybe_auto_title(logger, item.text, own_words=True)
         stream = TurnStream(workspace, session_id)
         approve = self.broker.approval_func(
             workspace=workspace,
             session_id=session_id,
-            should_stop=self._stopping.is_set,
+            should_stop=lambda: self._stopping.is_set() or loop.stopping(),
         )
         # The ledger, which this surface did without. Every mutation a turn
         # makes is journalled through it - with hashes, and with the backup that
@@ -301,12 +314,26 @@ class QueuedRunner:
             # runs must reach the turn, not just be acknowledged at it.
             feedback=RunControlFeedback(ledger.run_id),
         )
+        key = (str(workspace), session_id)
+        with self._lock:
+            self._turns[key] = loop
         try:
             result = asyncio.run(loop.run(item.text))
+        except asyncio.CancelledError:
+            ledger.finish("Stopped by the user.", status="cancelled")
+            raise
         except BaseException as exc:
             ledger.fail(f"{type(exc).__name__}: {exc}")
             raise
-        status = "failed" if result.error else "stopped" if result.stopped else "incomplete" if result.truncated else "success"
+        finally:
+            with self._lock:
+                self._turns.pop(key, None)
+        if result.error:
+            status = "failed"
+        elif result.stopped or result.truncated:
+            status = "partial"
+        else:
+            status = ledger.evidence_outcome()
         ledger.finish(result.final, status=status)
         return result.final
 

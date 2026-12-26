@@ -40,7 +40,7 @@ def test_raw_httpx_cannot_reach_a_real_model_server():
     """`LLMManager` bypasses the SDK entirely (`llm/manager.py:290`, `:497`).
 
     Guarding the `ollama` package alone left that route open, and it is the one
-    `_pin_legacy_routing` steers nearly every test file down - which is exactly
+    `_choose_the_router` steers some test files down - which is exactly
     why the first attempt at this guard changed nothing.
     """
 

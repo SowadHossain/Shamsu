@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -52,6 +53,22 @@ def test_parallel_session_creation_keeps_index_valid_and_complete(tmp_path: Path
 
     assert len(session_ids) == len(set(session_ids)) == 24
     assert indexed_ids == set(session_ids)
+
+
+def test_a_reader_holding_the_index_open_does_not_lose_a_session(tmp_path: Path):
+    """Windows refuses to replace an open file, and that used to end the turn."""
+    first = SessionManager(tmp_path).create_session("First").session_id
+    index = tmp_path / ".shamsu" / "sessions" / "index.json"
+    reader = index.open(encoding="utf-8")
+    closer = threading.Timer(0.3, reader.close)
+    closer.start()
+    try:
+        second = SessionManager(tmp_path).create_session("Second").session_id
+    finally:
+        closer.join()
+
+    saved = json.loads(index.read_text(encoding="utf-8"))["sessions"]
+    assert {item["session_id"] for item in saved} == {first, second}
 
 
 def test_session_list_resume_rename_close_and_export(tmp_path: Path):
@@ -278,26 +295,3 @@ def test_project_spec_helper_still_has_generation_order():
     )
 
     assert spec.generation_order
-
-
-def test_session_thinking_event_carries_a_pointer_not_raw_reasoning(tmp_path, monkeypatch):
-    """The session timeline is read back by summaries and search, so raw
-    chain-of-thought must live in the run artifact and only be referenced here."""
-    from shamsu.action_ledger.ledger import start_run
-    from shamsu.agents.chat_loop import AgentChatLoop
-
-    monkeypatch.setenv("SHAMSU_LOG_LEVEL", "verbose")
-    logger = SessionManager(tmp_path).create_session()
-    ledger = start_run(tmp_path, "reason about it", session_logger=logger)
-    loop = AgentChatLoop.__new__(AgentChatLoop)
-    loop.session_logger = logger
-    loop.action_ledger = ledger
-    loop.model_name = "deepseek-r1:7b"
-
-    loop._log_thinking("a very long private reasoning trace " * 500, round_index=1)
-
-    event = [item for item in logger.tail(20) if item["event_type"] == "llm.thinking"][-1]
-    assert "thinking" not in event["payload"]
-    assert event["payload"]["thinking_chars"] > 4000
-    cot_path = event["payload"]["cot_path"]
-    assert cot_path and (ledger.run_dir / cot_path).exists()

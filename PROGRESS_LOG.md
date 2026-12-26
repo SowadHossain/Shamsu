@@ -1,7 +1,213 @@
 # SHAMSU Progress Log
 
 One entry per completed task, newest at the top. Raw model/test output lives in
-`logs/test-runs/<date>-<task>.log`.
+`logs/test-runs/<date>-<task>.log`. Since 2026-12-25 that folder is kept locally
+and not published; older logs are in git history at `cead4b7`.
+
+### 2026-12-26 - Fixed a broken fresh install, the terminal closing without Ollama, and red CI
+Files edited: `pyproject.toml`, `shamsu/context/budget.py`, `shamsu/cli/repl.py`,
+`shamsu/integrations/telegram/webhook.py`, `shamsu/tools/executor.py`,
+`shamsu/verify/contract.py`, `shamsu/webui/server.py`, tests for each, `tests/test_{voice_engines,release_scripts,
+server_commands_and_shell}.py`
+What changed: `tokenizers` 1.0 (15 December) removed the call Shamsu counts text with, so any
+fresh install failed on every turn; it is now held below 1.0, and an unknown version falls
+back to an estimate. `/django fix-tests` and `/web` report a missing model server instead of
+closing the terminal. The Telegram receiver always answers a refused call. On Mac and Linux, a
+stopped background server is no longer listed as running, and a full path in a request is
+recognised. The web page no longer loads with dead buttons when the computer is busy (Windows
+refused its sixth connection), and starting it no longer waits for a network name lookup, which
+is slow on some Macs. Seven tests no longer depend on what is on one laptop.
+Tests: full suite on Windows, 3859 tests, 3857 passed, 2 skipped; the flaky receiver test failed
+28 of 150 runs before and 0 of 150 after | Log: logs/test-runs/2026-12-26-fresh-install-and-ci.log
+
+### 2026-12-26 - Removed the old routing mode
+Files edited: 29 modules deleted (among them `shamsu/agents/{orchestrator,qa_workflow,
+audit_workflow,doc_workflow,test_generation_workflow}.py`, `shamsu/runtime/engine.py`,
+`shamsu/context/compiler.py`), about 60 trimmed (mostly `shamsu/cli/repl.py`, 20,400 to
+7,400 lines, and `shamsu/agents/chat_loop.py`), 33 test files deleted, about 70 trimmed,
+`tests/conftest.py`, `CHANGELOG.md`, `agent context/{AGENTS,CURRENT_STATE}.md`
+What changed: `SHAMSU_LEGACY_ROUTING=1` and everything only it could reach are gone: about
+28,000 of 131,700 lines of code. Every typed command still works. Two gaps in the tests are
+closed: a background program that dies at once must report why, and a patch that fails
+halfway must leave no new file behind.
+Tests: full suite on Windows, 3846 tests, 3844 passed, 2 skipped (4753 before; the rest only
+covered the old mode). 172 lines typed into the terminal gave the same output before and
+after | Log: logs/test-runs/2026-12-26-remove-old-mode.log
+Known: `test_webhook_server_accepts_telegram_updates_with_secret` fails about 1 time in 12
+on Windows, also before this change. `/django fix-tests` closes the terminal when Ollama is
+not running, also before this change. Not tried with a real model.
+
+### 2026-12-26 - New web page, part 3: models, compare, memory, search, suggestions
+Files edited: `shamsu/webui/{compare,notes}.py`, `shamsu/runtime/hardware.py` and
+`shamsu/webui/static/views.js` (new), `shamsu/webui/{api,files,server}.py`,
+`shamsu/webui/static/{app.html,app.css,app.js,panel.js}`, `shamsu/runtime/{models,ollama}.py`,
+`shamsu/diagnostics/setup.py`, `shamsu/tools/executor.py`, `README.md`,
+`tests/test_web_views.py` (new)
+What changed: Models shows how much memory each model needs next to what this computer has,
+and downloads or switches with one button. Compare asks two models the same question, one
+after the other, and hides their names until one is picked. Memory lists what Shamsu noted
+about a project; a note can be added, forgotten and put back. Ctrl+K searches chats in every
+project, files and commands. An empty chat suggests the last failing test, uncommitted
+changes and the last chat. The sidebar shows graphics memory in use.
+Known limits: only NVIDIA cards are read; any other computer is measured by its ordinary
+memory, and the page says so. What a model needs is worked out from its size until it is
+loaded. Not tried with a real model or a real download.
+Tests: full suite of 4753 on Windows, 4751 passed, 2 skipped. 41 new, 7 of them in a real
+browser | Log: logs/test-runs/2026-12-26-web-views.log
+
+### 2026-12-26 - New web page, part 2: changes, undo, commit, files, terminal, preview
+Files edited: `shamsu/webui/{changes,files,terminal}.py` and `static/panel.js` (new),
+`shamsu/webui/server.py`, `shamsu/webui/static/{app.html,app.css,app.js,tokens.css}`,
+`shamsu/patch/rollback.py`, `README.md`, `tests/test_web_panel.py` (new),
+`tests/test_web_service_browser.py`
+What changed: the web page has a side panel. Changes lists every uncommitted file, or
+Shamsu's own edits when the project has no Git. Undo takes back Shamsu's edits to one
+file, can be reversed, and refuses when it would lose an edit made by hand or go behind
+the last commit. Commit takes exactly the files shown and never ones that may hold
+passwords. A command typed in the Terminal runs without asking again; the ones Shamsu
+refuses for everyone are still refused. Undo and commit wait while Shamsu is working.
+Known limits: Preview cannot show apps that forbid it (Django by default) or apps inside
+Docker. A command that asks a question gets no answer. Not tried with a real model.
+Tests: full suite of 4712 on Windows, 4709 passed, 2 skipped, 1 failed: a new test pressed
+Undo in the moment before the task had ended. Undo, Commit and Keep now wait for that, and
+the web, undo and patch tests were rerun on the final code: 179 passed, 1 skipped. 44 new, 3
+of them in a real browser
+| Log: logs/test-runs/2026-12-26-web-panel.log
+
+### 2026-12-25 - New web page, part 1: layout, chat, permissions, light mode
+Files edited: `shamsu/webui/static/{app.html,app.css,app.js,tokens.css}`, `theme.js` (new),
+`base.css` (removed), `shamsu/webui/{api,server}.py`, `shamsu/control/runner.py`,
+`shamsu/session/manager.py`, `tests/test_web_service_browser.py`, `tests/test_webui.py`,
+`tests/test_session_memory.py`
+What changed: the web page has a new layout. A permission is asked above the message box
+instead of in a side panel. Steps are in plain words, with the loop's own notes folded
+under "Technical log". Changes are coloured, chats are named after the first message, the
+sidebar shows which chats are working, waiting or finished, and there is a light mode.
+Starting a new chat saves nothing until a message is sent. "Always allow" is not offered:
+the existing safety rules never let commands, deletes or searches be remembered.
+Not done yet: Changes, undo, commit, Files, Terminal, Preview, Models, Compare, Memory
+and the terminal redesign. Not tried with a real model.
+Tests: full suite of 4668 on Windows, 4666 passed, 2 skipped. Chat naming, one hidden
+checkbox and the error wording changed after that run; the 181 web and session tests
+were rerun on the final code and all passed. 7 new tests, 3 of them in a real browser
+| Log: logs/test-runs/2026-12-25-web-redesign-1.log
+
+### 2026-12-25 - Tests, lint and CI made honest
+Files edited: `tests/conftest.py` and 14 test files, `pyproject.toml`,
+`.github/workflows/ci.yml`, small lint fixes in 8 `shamsu/` files,
+`shamsu/action_ledger/ledger.py`
+What changed: the 8 failing or unreliable tests are fixed, and one that could never
+fail now checks a real value. Tests run in the default mode; only 10 named files still
+use the old router. Before, every file but one was set to the old router. `ruff` is
+pinned to a fixed set of bug-finding rules and passes. CI installs a browser, and its
+smoke run no longer expects success without a model. A repaired file that nothing here
+can parse no longer keeps an old failure, and is not called passed either.
+Not done: about 370 places that catch every exception (BLE001/S110) need reading one by
+one. CI itself has not run, because nothing was pushed.
+Tests: full suite of 4662 on Windows, 4658 passed, 2 skipped, 2 failed. Both failures
+were then fixed and their files rerun clean | Log: logs/test-runs/2026-12-25-issue-fixes.log
+
+### 2026-12-25 - Long pause on long chats, and a refusal that got lost
+Files edited: `shamsu/context/budget.py`, `shamsu/webui/server.py`, `tests/test_webui.py`
+What changed: trimming a long conversation counted every message again after each cut,
+95 seconds in the measured case; counts are now cached (the whole test went from 113s
+to 13s). When the web page refused a request it could drop the connection before the
+reason arrived; it now reads the request first.
+Tests: 1 new, which fails without the fix; the existing trimming test shows the speed
+| Log: logs/test-runs/2026-12-25-issue-fixes.log
+
+### 2026-12-25 - Exit code, session list, web panel and start-up time
+Files edited: `shamsu/agents/{simple_chat,chat_loop}.py`, `shamsu/session/manager.py`,
+`shamsu/mcp/manager.py`, `shamsu/webui/static/app.css`, 5 test files
+What changed: a headless run exits 1, not 0, when Ollama cannot be reached or the turn
+is stopped. Saving a session no longer fails on Windows when another program has the
+session list open. Run details no longer cover Send at 960-1439px. The `mcp` and
+`ollama` packages load only when used: importing the app went from about 2.9s to 1.7s.
+Tests: 5 new, two in a real browser | Log: logs/test-runs/2026-12-25-issue-fixes.log
+
+### 2026-12-25 - Stop did not stop, and a refused step was called a success
+Files edited: `shamsu/agents/simple_chat.py`, `shamsu/tools/executor.py`,
+`shamsu/tools/agent_tools.py`, `shamsu/control/console.py`, `shamsu/control/runner.py`,
+`shamsu/cli/{live_console,repl,turn_render}.py`, `shamsu/runtime/run_control.py`,
+`shamsu/integrations/telegram/sessions.py`, `shamsu/webui/server.py`, web page files,
+`tests/test_stop_a_run.py` (new)
+What changed: Ctrl+C was swallowed by the live prompt, the web page had no Stop, and
+Telegram's `/cancel` said "Task cancelled." while the run went on. All three now stop
+the turn and kill the command it is running. Answering an approval needs one Enter,
+not two, and no longer prints a traceback. A turn with a refused step shows
+INCOMPLETE, not SUCCESS. A web run that stopped early is recorded as partial; before,
+saving that status raised an error.
+Tests: 9 new. Ctrl+C and deny were also checked with key presses sent to a real
+Windows console | Log: logs/test-runs/2026-12-25-issue-fixes.log
+
+### 2026-12-25 - Configured MCP tools never reached the default mode
+Files edited: `shamsu/agents/simple_chat.py`, `shamsu/tools/agent_tools.py`,
+`tests/test_mcp_integration.py`
+What changed: tools from `.mcp.json` servers are now offered and callable. At most
+6 are offered per turn, those that best match the request, so a small model is not
+flooded. Approval, deny and read-only rules still apply (audit F14).
+Tests: 3 new, against a real local MCP server | Log: logs/test-runs/2026-12-25-issue-fixes.log
+
+### 2026-12-25 - The skills switch did nothing in the default mode
+Files edited: `shamsu/agents/simple_chat.py`, `shamsu/skills/cli.py`,
+`tests/test_skills.py`, `tests/test_simple_chat.py`
+What changed: `SHAMSU_SKILLS=off` (or `shadow`) now removes skills from the prompt
+and from `use_skill`. `/skills explain` shows what the default mode would add; it
+used to describe a different selector (audit F15).
+Tests: 5 new | Log: logs/test-runs/2026-12-25-issue-fixes.log
+
+### 2026-12-25 - Work was called verified when nothing had checked it
+Files edited: `shamsu/agents/simple_chat.py`, `tests/test_contract_evidence.py`,
+`tests/test_simple_chat.py`
+What changed: `echo hello` was enough to mark "payments complete correctly" as
+verified. A command that only prints or lists no longer counts, and a check run
+before the last code edit is stale. TypeScript and other files where only brackets
+are compared are no longer reported as "no syntax errors" (audit F16, F17).
+Still open: SHAMSU cannot tell whether a run is the right check for a claim.
+Tests: 9 new | Log: logs/test-runs/2026-12-25-issue-fixes.log
+
+### 2026-12-25 - Search could read files outside the project
+Files edited: `shamsu/tools/agent_tools.py`, `shamsu/agents/simple_chat.py`,
+`tests/test_search_stays_inside.py` (new)
+What changed: `search_files` followed links and junctions out of the project, and
+`find_files` accepted `../`. Both now check each path with the same sandbox as
+`read_file` (audit F03).
+Tests: 6 new, using a real junction on Windows | Log: logs/test-runs/2026-12-25-issue-fixes.log
+
+### 2026-12-25 - A chained command could skip approval
+Files edited: `shamsu/safety/commands.py`, `shamsu/agents/simple_chat.py`,
+`tests/test_command_approval.py` (new), `tests/test_agent_tools.py`
+What changed: only the start of a command was checked, so `git status & <anything>`
+ran without asking. Every piece of a chained command must now be known safe;
+redirects, substitutions and anything unclear ask first. A read-only request also
+refuses code passed on the command line (`python -c`, `node -e`), because what it
+writes cannot be seen.
+Tests: 6 new test functions, plus the related command and tool tests: 178 passed.
+One old test expected `python -c` to be allowed on a read-only request; it now runs
+a file instead | Log: logs/test-runs/2026-12-25-issue-fixes.log
+
+### 2026-12-25 - Two edit tools ignored deny, dry-run, read-only and undo
+Files edited: `shamsu/tools/agent_tools.py`, `shamsu/agents/simple_chat.py`,
+`shamsu/action_ledger/ledger.py`, `tests/test_write_policy.py` (new),
+`tests/test_trace_output.py`
+What changed: `append_file` and `replace_symbol` wrote straight to disk. They now
+go through `AgentToolRegistry.commit_text`, with the same policy, approval, backup
+and journal as `write_file`, so `/undo` works on them. An edit the harness reverts
+is now recorded as rolled back, not applied (audit F01, F02, F08).
+Tests: 52 new, every writing tool under deny, dry-run, read-only, scoped and allow,
+judged by the files on disk | Log: logs/test-runs/2026-12-25-issue-fixes.log
+
+### 2026-12-25 - Junk files removed from the repo
+Files edited: 98 files untracked or deleted (`logs/`, raw logs in `reports/`,
+`legacy-code/`, `.hallmark/`, `.coverage`, `.mcp.json`, `other peoples work/`, the
+ReAct PDF, the Telegram report .docx and .md, `IMPLEMENTATION_PROMPT.md`,
+`FIX_PROMPT.md`); `.gitignore`, two `reports/*/README.md`
+What changed: old test output, archived code and one-off notes are no longer
+published. No code or test file changed. `logs/` and `.hallmark/` stay on disk but
+are ignored. Plain `pytest` now collects cleanly without `legacy-code/tests`.
+Tests: none added, since no behaviour changed. Full suite, 4519 tests: the 7
+failures left all fail on `cead4b7` too. 9 more failed under heavy load and pass
+when run alone. | Log: logs/test-runs/2026-12-25-remove-junk-files.log
 
 ### 2026-08-31 - Interactive check_page, a look before the ceiling, and a spill nobody could see
 Files edited: `shamsu/tools/page_check.py`, `shamsu/agents/simple_chat.py`,

@@ -19,8 +19,10 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install -e ".[dev]"
+      # Without a browser the web page tests fail and the check_page tests skip.
+      - run: python -m playwright install chromium
       - run: ruff check shamsu/ tests/ evals/ scripts/
-      - run: pytest tests/ -q --tb=short
+      - run: pytest tests/ -q --tb=short -rs
       - name: Validate Unix lifecycle scripts
         if: runner.os != 'Windows'
         run: bash -n scripts/install.sh scripts/run-shamsu.sh scripts/doctor.sh scripts/uninstall.sh
@@ -38,6 +40,10 @@ jobs:
           if ($failed) { exit 1 }
       - name: Run installed headless command
         shell: bash
+        env:
+          MSYS_NO_PATHCONV: "1" # or Git Bash turns /skills into a Windows path
+        # A command, not a question: there is no model in CI, and a run that
+        # cannot reach one now exits 1.
         run: |
           python -c "from pathlib import Path; Path('release-smoke').mkdir(exist_ok=True)"
-          python -m shamsu.cli.repl run --workspace release-smoke --prompt "what folder are you in?" --approval deny --output json
+          python -m shamsu.cli.repl run --workspace release-smoke --prompt "/skills list" --approval deny --output json

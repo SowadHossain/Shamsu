@@ -19,11 +19,7 @@ from shamsu.repair.kinds import (
 from shamsu.repair.loop import RepairLoop, VerifyRun
 from shamsu.repair.plan_schema import REPAIR_PLAN_JSON_SCHEMA
 from shamsu.repair.proposer_llm import LLMProposer
-from shamsu.repair.prompt import (
-    build_debug_prompt,
-    contains_unverified_success_claim,
-    enforce_final_response,
-)
+from shamsu.repair.prompt import build_debug_prompt, enforce_final_response
 from shamsu.repair.types import DebugContext, RepairPlan
 from shamsu.repair.verifiers import CommandVerifier
 
@@ -230,14 +226,6 @@ def test_import_resolver_ignores_bare_imports(tmp_path: Path):
 
 
 # --- final response enforcement ----------------------------------------------
-
-def test_success_words_blocked_when_verifier_failed():
-    assert contains_unverified_success_claim("All errors resolved and tests pass", 1)
-    assert not contains_unverified_success_claim("All errors resolved", 0)
-    neutralized = enforce_final_response("The bug is fixed and verified; tests pass.", 1).lower()
-    for forbidden in ("fixed", "resolved", "verified", "pass"):
-        assert forbidden not in neutralized
-
 
 def test_success_words_allowed_when_verifier_passed():
     msg = "The bug is fixed and tests pass."

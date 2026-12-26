@@ -264,15 +264,6 @@ def compile_prd_execution_artifacts(contract: PRDContract) -> PRDExecutionArtifa
     )
 
 
-def save_requirement_ledger(ledger: RequirementLedger, path: Path) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(ledger.to_dict(), indent=2, ensure_ascii=True) + "\n",
-        encoding="utf-8",
-    )
-    return path
-
-
 def save_prd_execution_artifacts(contract: PRDContract, directory: Path) -> dict[str, str]:
     artifacts = compile_prd_execution_artifacts(contract)
     directory.mkdir(parents=True, exist_ok=True)
@@ -304,21 +295,6 @@ def save_prd_execution_artifacts(contract: PRDContract, directory: Path) -> dict
     paths["decisions"] = _write_jsonl(directory / "decisions.jsonl", artifacts.decisions)
     paths["progress"] = _write_json(directory / "progress.json", artifacts.progress)
     return {key: Path(value).name for key, value in paths.items()}
-
-
-def render_requirement_summary(ledger: RequirementLedger, limit: int = 20) -> str:
-    lines = [
-        f"Requirement ledger: {ledger.title or 'Untitled'}",
-        f"Requirements: {len(ledger.requirements)}",
-        f"Milestones: {len(ledger.milestones)}",
-    ]
-    for milestone in ledger.milestones:
-        lines.append(f"- {milestone.id}: {milestone.title} ({len(milestone.requirement_ids)} reqs)")
-    if ledger.requirements:
-        lines.append("Top requirements:")
-        for record in ledger.requirements[:limit]:
-            lines.append(f"- {record.id} [{record.kind}] {record.text}")
-    return "\n".join(lines)
 
 
 def _extend(
@@ -859,18 +835,6 @@ def _requires_browser_frontend_shell(contract: PRDContract) -> bool:
         or "responsive user interface" in text
         or "responsive design" in text
     )
-
-
-def _is_react_stack(contract: PRDContract) -> bool:
-    text = " ".join([contract.stack_hint, *contract.required_stack]).lower()
-    return "react" in text or "vite" in text or contract.project_kind == "web_app"
-
-
-def _python_entrypoint(contract: PRDContract) -> str:
-    title = (contract.title or "app").lower()
-    if "ledgerlite" in title or "expense" in title:
-        return "ledgerlite.py"
-    return "app.py"
 
 
 def _source_refs_for(contract: PRDContract, source: str) -> list[dict[str, Any]]:

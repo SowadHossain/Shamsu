@@ -124,11 +124,6 @@ def test_models_pull_downloads_with_progress_when_approved(monkeypatch, tmp_path
     assert "Local Runtime" in rendered
 
 
-def test_runtime_errors_point_to_models_repair():
-    assert repl._looks_like_runtime_error("Could not connect to localhost:11434")
-    assert repl._looks_like_runtime_error("model not found")
-
-
 def test_models_tier_with_no_argument_shows_active_tier_and_options(tmp_path):
     console, output = _console_output()
 
@@ -176,7 +171,6 @@ def test_models_tier_without_workspace_reports_error():
     repl._handle_models("models tier heavy", console, None)
 
     assert "No workspace available" in output.getvalue()
-    assert not repl._looks_like_runtime_error("ordinary validation issue")
 
 
 def test_models_use_switches_to_installed_model(monkeypatch, tmp_path):

@@ -1,20 +1,34 @@
-﻿:root {
-  color-scheme: dark;
-  --color-paper: #131512; --color-paper-2: #1b1e19; --color-paper-3: #10120f;
-  --color-ink: #f1f3eb; --color-ink-2: #d4d9cd; --color-muted: #a7b09f;
-  --color-rule: #363d31; --color-input-border: #74816a; --color-selected: #293023;
-  --color-accent: #e8ad78; --color-accent-hover: #f3c294; --color-accent-ink: #21160d;
-  --color-focus: #f0c291; --color-error: #f69b91; --color-success: #b7d6a3; --color-warning: #e8c77d;
-  --color-scrim: rgba(5, 8, 4, .78);
-  --font-display: "Segoe UI Variable", "Segoe UI", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-body: var(--font-display); --font-outlier: "Cascadia Code", "SFMono-Regular", Consolas, ui-monospace, monospace;
-  --space-3xs: 2px; --space-2xs: 4px; --space-xs: 8px; --space-sm: 12px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px; --space-3xl: 96px;
-  --text-xs: .75rem; --text-sm: .875rem; --text-md: 1rem; --text-lg: 1.125rem; --text-xl: 1.266rem; --text-2xl: 1.602rem; --text-3xl: 2.027rem;
-  --text-display: var(--text-2xl); --text-section: var(--text-xl); --text-title: var(--text-lg); --text-lead: var(--text-md);
-  --display-weight: 500; --tracking-display: -.025em;
-  --radius-card: 0; --radius-pill: 0; --radius-input: 0; --shadow-card: none;
-  --dur-micro: 120ms; --dur-short: 200ms; --ease-out: cubic-bezier(.16, 1, .3, 1);
-  --container: 1600px; --gutter: 24px; --gap-columns: 24px;
-  --z-base: 1; --z-raised: 10; --z-dropdown: 100; --z-sticky: 200; --z-sticky-nav: 300; --z-modal: 400;
-  --danger: var(--color-error); --warn: var(--color-warning); --ink: var(--color-ink); --ink-dim: var(--color-muted);
+/* One value for light, one for dark. The computer's setting decides, unless
+   Settings > Appearance says otherwise (`data-theme`, set by theme.js). */
+:root {
+  color-scheme: light dark;
+  --base: light-dark(#eeeff1, #0d0e0f);
+  --panel: light-dark(#ffffff, #161719);
+  --raised: light-dark(#f6f6f7, #1e2022);
+  --hover: light-dark(#e6e7ea, #282a2e);
+  --line: light-dark(#dfe1e4, #2a2d31);
+  --field: light-dark(#868b94, #6d727b);
+  --ink: light-dark(#17181a, #ededef);
+  --dim: light-dark(#5d6168, #9da1a8);
+  --accent: light-dark(#1b5fcf, #7cb0ff);
+  --primary: light-dark(#1b1c1e, #f2f2f3);
+  --primary-ink: light-dark(#ffffff, #141516);
+  --ok: light-dark(#1b7a47, #69cb93);
+  --bad: light-dark(#bd2f28, #f28b85);
+  --warn: light-dark(#8c5b00, #e8ba66);
+  --added: light-dark(#e6f6ec, rgba(72, 176, 118, .13));
+  --added-word: light-dark(#b5e5c7, rgba(72, 176, 118, .34));
+  --removed: light-dark(#fdecea, rgba(232, 96, 90, .13));
+  --removed-word: light-dark(#f8c3be, rgba(232, 96, 90, .36));
+  --c-word: light-dark(#8430a8, #cb9cf2);
+  --c-call: light-dark(#1b5fcf, #7cb0ff);
+  --c-text: light-dark(#1b7a47, #8fd0a5);
+  --c-num: light-dark(#a04a00, #eba56b);
+  --scrim: light-dark(rgba(20, 22, 26, .38), rgba(0, 0, 0, .55));
+  --lift: 0 8px 28px light-dark(rgba(24, 28, 36, .12), rgba(0, 0, 0, .34));
+  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --mono: "Cascadia Mono", Consolas, "SF Mono", Menlo, monospace;
+  --round: 7px;
 }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }

@@ -42,20 +42,6 @@ class GenerationState:
     created_at: str = field(default_factory=_now)
     updated_at: str = field(default_factory=_now)
 
-    def next_pending(self) -> GenerationStepState | None:
-        done_paths = {
-            step.file.path
-            for step in self.generation_order
-            if step.status == TaskStepStatus.DONE
-        }
-        for step in self.generation_order:
-            if step.status != TaskStepStatus.PENDING:
-                continue
-            if all(dep in done_paths for dep in step.file.depends_on):
-                return step
-        return None
-
-
 def state_path(workspace: Path) -> Path:
     return Sandbox(workspace).validate(Path(".shamsu") / STATE_FILENAME)
 
@@ -105,10 +91,6 @@ def save_generation_state(state: GenerationState, workspace: Path) -> Path:
 def load_generation_state(workspace: Path) -> GenerationState:
     path = state_path(workspace)
     return _state_from_dict(json.loads(path.read_text(encoding="utf-8")))
-
-
-def reset_generation_state(workspace: Path) -> None:
-    state_path(workspace).unlink(missing_ok=True)
 
 
 def mark_step_running(state: GenerationState, step_id: int) -> GenerationState:

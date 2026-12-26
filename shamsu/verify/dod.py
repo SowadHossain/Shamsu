@@ -108,10 +108,6 @@ def run_dod(
     return run
 
 
-def dod_failures(result: DoDRunResult) -> list[DoDCheckResult]:
-    return result.required_failures
-
-
 def _run_item(item: DoDItem, target: Path, runner: CommandRunner) -> tuple[bool, str, bool]:
     if not item.check:
         # No inline check: only the template's external smoke runner can confirm

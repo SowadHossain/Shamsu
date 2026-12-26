@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import socketserver
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,7 +26,8 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from shamsu.runtime import workspaces as registry
-from shamsu.webui import api, sse
+from shamsu.runtime.hardware import model_memory
+from shamsu.webui import api, changes, compare, files, notes, sse, terminal
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -46,6 +48,8 @@ STATIC_DIR = Path(__file__).parent / "static"
 
 #: Bodies larger than this are refused before being read. A prompt is text.
 MAX_BODY_BYTES = 256 * 1024
+#: How long a refused request may take to finish sending what is thrown away.
+REFUSED_BODY_SECONDS = 2.0
 
 
 class _QuietHTTPServer(ThreadingHTTPServer):
@@ -64,6 +68,19 @@ class _QuietHTTPServer(ThreadingHTTPServer):
     """
 
     daemon_threads = True
+    # A browser opens about six connections for one page. The default line of
+    # five made Windows refuse the sixth whenever this process was busy, and a
+    # page that lost its script came up with dead buttons.
+    request_queue_size = 128
+
+    def server_bind(self) -> None:
+        """Skip `http.server`'s lookup of this computer's network name.
+
+        Nothing here uses the name, and on CI's Macs the lookup held up every
+        server by many seconds before it could answer.
+        """
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def handle_error(self, request, client_address) -> None:  # noqa: D102
         if isinstance(sys.exc_info()[1], ConnectionError):
@@ -109,6 +126,8 @@ class WebPortal:
         # create files under the install home.
         self._runner = runner
         self._runner_lock = threading.Lock()
+        self.terminal = terminal.Terminal()
+        self.compare = compare.Compare()
         if self.workspace is not None:
             registry.remember_workspace(self.workspace)
 
@@ -137,6 +156,8 @@ class WebPortal:
         thread, self._thread = self._thread, None
         if thread is not None:
             thread.join(timeout=5)
+        self.terminal.stop_all()
+        self.compare.close()
 
     @property
     def port(self) -> int:
@@ -200,29 +221,49 @@ class WebPortal:
             known.insert(0, self.workspace)
         return known
 
-    def start_model_download(self) -> dict[str, Any]:
-        """Download the configured model without blocking an HTTP request."""
-        from shamsu.runtime.models import model_for_role
+    def start_model_download(self, chosen: str = "") -> dict[str, Any]:
+        """Download a model without blocking an HTTP request.
 
+        The configured one, or one from Shamsu's own list. Not any name a page
+        sends: that would be a way to fill the disk with anything.
+        """
+        from shamsu.runtime.models import is_allowed_model, model_for_role
+
+        model = model_for_role("agent-chat")
+        if chosen and chosen != model:
+            if not is_allowed_model(chosen):
+                raise ValueError("Shamsu does not know that model. Download it with Ollama, and it shows up here.")
+            model = chosen
         with self._download_lock:
             if self._download["status"] == "downloading":
+                if self._download["model"] != model:
+                    raise ValueError(f"Wait until {self._download['model']} is downloaded.")
                 return dict(self._download)
-            model = model_for_role("agent-chat")
-            self._download = {"status": "downloading", "model": model, "error": ""}
+            self._download = {"status": "downloading", "model": model, "error": "", "percent": 0}
 
         def pull() -> None:
             import httpx
             from shamsu.llm.manager import OLLAMA_BASE_URL
 
             try:
-                with httpx.Client(timeout=3600, trust_env=False) as client:
-                    response = client.post(
-                        f"{OLLAMA_BASE_URL}/api/pull", json={"name": model, "stream": False},
-                    )
-                    response.raise_for_status()
-                    error = response.json().get("error")
-                    if error:
-                        raise RuntimeError(error)
+                parts: dict[str, tuple[int, int]] = {}
+                finished = False
+                with httpx.Client(timeout=httpx.Timeout(10, read=600), trust_env=False) as client:
+                    with client.stream("POST", f"{OLLAMA_BASE_URL}/api/pull", json={"name": model}) as response:
+                        if response.status_code != 200:
+                            raise RuntimeError(compare.error_text(response.read()) or f"Ollama answered {response.status_code}")
+                        for line in response.iter_lines():
+                            step = json.loads(line) if line.strip() else {}
+                            if step.get("error"):
+                                raise RuntimeError(str(step["error"]))
+                            finished = step.get("status") == "success"
+                            if step.get("total"):
+                                parts[str(step.get("digest"))] = (int(step.get("completed") or 0), int(step["total"]))
+                                done, total = (sum(column) for column in zip(*parts.values()))
+                                # 99 until Ollama has checked what it downloaded.
+                                self._download["percent"] = min(99, done * 100 // total)
+                if not finished:
+                    raise RuntimeError("The download stopped before it was complete. Try again to carry on.")
                 status, error = "ready", ""
             except Exception as exc:
                 status, error = "failed", str(exc)[:400]
@@ -250,6 +291,8 @@ def _build_handler(portal: WebPortal):
             # No CORS headers at all, deliberately: nothing off this origin has
             # any business reading it.
             self.send_header("X-Content-Type-Options", "nosniff")
+            # The Preview tab shows other people's pages. None may show this one.
+            self.send_header("X-Frame-Options", "DENY")
             self.end_headers()
             self.wfile.write(body)
 
@@ -314,7 +357,7 @@ def _build_handler(portal: WebPortal):
             if path in ("/", "/index.html"):
                 self._serve_static("app.html", "text/html; charset=utf-8")
                 return
-            if path in ("/app.css", "/app.js", "/tokens.css", "/base.css"):
+            if path in ("/app.css", "/app.js", "/panel.js", "/views.js", "/tokens.css", "/theme.js"):
                 self._serve_static(
                     path.lstrip("/"),
                     "text/css; charset=utf-8"
@@ -335,6 +378,8 @@ def _build_handler(portal: WebPortal):
                 self._route_api(path, query)
             except api.NotFound as exc:
                 self._error(404, str(exc))
+            except ValueError as exc:
+                self._error(400, str(exc))
             except ConnectionError:
                 # The browser navigated away mid-stream. Not an error, and
                 # there is nothing left to send a status code TO.
@@ -347,13 +392,13 @@ def _build_handler(portal: WebPortal):
             path = unquote(parsed.path)
             query = parse_qs(parsed.query)
             if not self._origin_is_local():
-                self._error(403, "cross-origin requests are refused")
+                self._refuse_post(403, "cross-origin requests are refused")
                 return
             if not path.startswith("/api/"):
-                self._error(404, "not found")
+                self._refuse_post(404, "not found")
                 return
             if not self._authorized(query):
-                self._error(401, "a valid token is required")
+                self._refuse_post(401, "a valid token is required")
                 return
             body = self._read_body()
             if body is None:
@@ -369,6 +414,20 @@ def _build_handler(portal: WebPortal):
                 return
             except Exception as exc:  # noqa: BLE001 - never take the portal down
                 self._error(500, f"{type(exc).__name__}: {exc}")
+
+        def _refuse_post(self, status: int, message: str) -> None:
+            """Answer, after taking the body off the wire.
+
+            Closing a socket with unread data resets it on Windows, and the page
+            then saw a dropped connection instead of "a valid token is required".
+            """
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                self.connection.settimeout(REFUSED_BODY_SECONDS)
+                self.rfile.read(max(0, min(length, MAX_BODY_BYTES)))
+            except (ValueError, OSError):
+                pass
+            self._error(status, message)
 
         def _read_body(self) -> dict | None:
             try:
@@ -411,7 +470,21 @@ def _build_handler(portal: WebPortal):
                 return
 
             if parts == ["runtime", "model"]:
-                self._json(portal.start_model_download(), status=202)
+                self._json(portal.start_model_download(str(body.get("model") or "")), status=202)
+                return
+
+            if parts == ["compare"]:
+                models = body.get("models")
+                if not isinstance(models, list) or not all(isinstance(name, str) for name in models):
+                    raise ValueError("models must be a list of names")
+                self._json(portal.compare.start(portal.runner.store, str(body.get("question") or ""), models), status=202)
+                return
+            if parts == ["compare", "pick"]:
+                self._json(portal.compare.pick(str(body.get("choice") or "")))
+                return
+            if parts == ["compare", "stop"]:
+                portal.compare.stop()
+                self._json(portal.compare.view())
                 return
 
             if parts == ["telegram"]:
@@ -453,6 +526,13 @@ def _build_handler(portal: WebPortal):
                 self._json({"session": session}, status=201)
                 return
 
+            if len(parts) >= 3 and parts[0] == "workspaces" and parts[2] != "sessions":
+                workspace = api.workspace_for_id(parts[1], portal.workspaces())
+                payload = _panel_action(portal, workspace, parts[2:], body)
+                if payload is not None:
+                    self._json(payload)
+                    return
+
             if len(parts) == 5 and parts[0] == "workspaces" and parts[2] == "sessions":
                 workspace = api.workspace_for_id(parts[1], portal.workspaces())
                 session_id, leaf = parts[3], parts[4]
@@ -485,6 +565,9 @@ def _build_handler(portal: WebPortal):
                         status=202,
                     )
                     return
+                if leaf == "stop":
+                    self._json({"stopped": portal.runner.cancel(workspace, session_id)})
+                    return
                 if leaf == "cancel":
                     queue_id = int(body.get("queue_id") or 0)
                     cancelled = portal.runner.store.cancel_queued(queue_id)
@@ -515,6 +598,12 @@ def _build_handler(portal: WebPortal):
             if parts == ["models"]:
                 self._json(api.models_payload(portal.workspace))
                 return
+            if parts == ["graphics"]:
+                self._json({"computer": model_memory()})
+                return
+            if parts == ["compare"]:
+                self._json(portal.compare.view())
+                return
             if parts == ["locks"]:
                 self._json(api.locks_payload(portal.runner.store))
                 return
@@ -531,6 +620,12 @@ def _build_handler(portal: WebPortal):
                 workspace = api.workspace_for_id(parts[1], portal.workspaces())
                 self._json(api.sessions_payload(workspace))
                 return
+            if len(parts) >= 3 and parts[0] == "workspaces" and parts[2] != "sessions":
+                workspace = api.workspace_for_id(parts[1], portal.workspaces())
+                payload = _panel_view(portal, workspace, parts[2:], query)
+                if payload is not None:
+                    self._json(payload)
+                    return
             # A session is addressed THROUGH its workspace. The first version
             # resolved every session against the portal's own workspace, so
             # opening a thread in any other project looked up an id that was
@@ -627,6 +722,67 @@ def _build_handler(portal: WebPortal):
             self._send(200, path.read_bytes(), content_type)
 
     return Handler
+
+
+def _panel_view(portal: WebPortal, workspace: Path, parts: list[str], query: dict) -> dict | None:
+    """What the page shows about one project, apart from its chats."""
+
+    def asked(name: str) -> str:
+        return (query.get(name) or [""])[0]
+
+    if parts == ["changes"]:
+        return changes.changes_payload(workspace)
+    if parts == ["files"]:
+        return files.list_folder(workspace, asked("path"))
+    if parts == ["file"]:
+        return files.read_file(workspace, asked("path"))
+    if parts == ["files", "find"]:
+        return files.find_files(workspace, asked("q"))
+    if parts == ["next"]:
+        return api.next_payload(portal.runner.store, workspace)
+    if parts == ["memory"]:
+        return notes.notes_payload(workspace)
+    if parts == ["terminal"]:
+        return portal.terminal.listing(workspace)
+    if parts == ["preview"]:
+        return terminal.preview_payload(portal.terminal, workspace)
+    if parts == ["preview", "check"]:
+        return terminal.check_page(asked("url"))
+    return None
+
+
+def _panel_action(portal: WebPortal, workspace: Path, parts: list[str], body: dict) -> dict | None:
+    if parts == ["terminal"]:
+        return portal.terminal.run(
+            workspace, str(body.get("command") or ""), str(body.get("folder") or "")
+        )
+    if parts == ["terminal", "stop"]:
+        return {"stopped": portal.terminal.stop(workspace, str(body.get("id") or ""))}
+    if parts == ["memory"]:
+        return notes.add_note(
+            workspace, str(body.get("text") or ""), str(body.get("title") or ""), str(body.get("type") or "convention"),
+        )
+    if parts == ["memory", "forget"]:
+        return notes.forget_note(workspace, str(body.get("id") or ""))
+    if parts not in (["changes", "undo"], ["changes", "redo"], ["changes", "keep"], ["changes", "commit"]):
+        return None
+    # Taking files away from under a running turn would make it work from what
+    # it no longer has.
+    here = api.workspace_id(workspace)
+    if any(item["workspace_id"] == here for item in api.approvals_payload(portal.runner.store)["running"]):
+        raise ValueError("Shamsu is working in this project. Wait until it is done, or stop it first.")
+    if parts[1] == "undo":
+        return changes.undo(workspace, str(body.get("path") or ""))
+    if parts[1] == "redo":
+        changes.rollback.redo(workspace, str(body.get("id") or ""))
+    elif parts[1] == "keep":
+        changes.keep_all(workspace)
+    else:
+        paths = body.get("paths")
+        if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
+            raise ValueError("paths must be a list of file names")
+        return changes.commit(workspace, str(body.get("message") or ""), paths)
+    return {"done": True}
 
 
 def _apply_settings(body: dict) -> dict:

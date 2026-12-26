@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
 
 from shamsu.prd.contract import PRDContract
 from shamsu.registry.blueprints.backend_django import BLUEPRINT as DJANGO
@@ -63,10 +62,6 @@ _ALIASES = {
     "express.js": "express",
     "sqlite3": "sqlite",
 }
-
-
-def all_blueprints() -> tuple[StackBlueprint, ...]:
-    return BLUEPRINTS
 
 
 def blueprint_by_id(blueprint_id: str) -> StackBlueprint | None:
@@ -238,11 +233,3 @@ def _normalize_token(value: str) -> str:
     text = str(value or "").strip().lower()
     text = re.sub(r"\s+", "-", text)
     return _ALIASES.get(text, text)
-
-
-def token_slots(tokens: Iterable[str]) -> dict[str, str]:
-    return {
-        token: TECHNOLOGY_SLOTS[token]
-        for token in (_normalize_token(item) for item in tokens)
-        if token in TECHNOLOGY_SLOTS
-    }

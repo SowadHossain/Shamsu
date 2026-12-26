@@ -4,6 +4,7 @@ from io import StringIO
 
 from rich.console import Console
 
+from shamsu.action_ledger import store
 from shamsu.action_ledger.ledger import start_run
 from shamsu.cli import repl
 from shamsu.cli.approval_ui import make_approval_manager
@@ -51,6 +52,6 @@ def test_request_lifecycle_records_output_and_finishes_from_evidence(tmp_path):
     finally:
         clear_current_run()
 
-    manifest = repl.action_ledger_store.load_manifest(tmp_path, ledger.run_id)
+    manifest = store.load_manifest(tmp_path, ledger.run_id)
     assert manifest["status"] == "success"
     assert ledger.final_output_path.read_text(encoding="utf-8") == "You are in the workspace."

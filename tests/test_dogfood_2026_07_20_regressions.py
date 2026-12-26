@@ -21,8 +21,6 @@ from pathlib import Path
 
 import pytest
 
-from shamsu.agents.chat_loop import _request_requires_workspace_change
-from shamsu.agents.markdown_fallback import MarkdownWriteFallback
 from shamsu.cli import repl
 from shamsu.safety import read_only
 from shamsu.tools.agent_tools import AgentToolRegistry
@@ -81,81 +79,6 @@ def test_do_not_modify_anything_else_is_also_a_scoped_carve_out():
     assert read_only.applies(prompt) is False
 
 
-def test_agent_safety_uses_current_request_not_augmented_context():
-    class FakeTools:
-        def __init__(self):
-            self.user_request = ""
-            self.read_only = False
-            self.allowed = None
-
-        def set_user_request(self, value):
-            self.user_request = value
-
-        def set_read_only(self, value):
-            self.read_only = value
-
-        def set_allowed_write_paths(self, value):
-            self.allowed = tuple(value)
-
-    tools = FakeTools()
-    current = "Create mcp-smoke.txt with hello."
-    augmented = current + "\n\nEarlier context: Do not modify any files."
-
-    repl._configure_agent_request_safety(tools, current)
-
-    assert read_only.applies(augmented) is True
-    assert tools.user_request == current
-    assert tools.read_only is False
-
-
-def test_agent_safety_scopes_anything_else_to_requested_file():
-    class FakeTools:
-        def __init__(self):
-            self.read_only = False
-            self.allowed = None
-
-        def set_user_request(self, _value):
-            pass
-
-        def set_read_only(self, value):
-            self.read_only = value
-
-        def set_allowed_write_paths(self, value):
-            self.allowed = tuple(value)
-
-    tools = FakeTools()
-    repl._configure_agent_request_safety(
-        tools, "Create notes.md with hello. Do not modify anything else."
-    )
-
-    assert tools.read_only is False
-    assert tools.allowed == ("notes.md",)
-
-
-def test_read_only_clause_does_not_create_a_write_route(prd_workspace: Path):
-    """Measured live: this prompt matched NO route without its final sentence
-    and `file.write` with it. The clause was the entire cause of the route."""
-    without = repl._matching_route_labels(
-        "Use web search to find the official Python 3.13 release date. "
-        "Give the date and source URL.",
-        prd_workspace,
-    )
-    with_clause = repl._matching_route_labels(WEB_PROMPT, prd_workspace)
-
-    assert "file.write" not in with_clause
-    assert with_clause == without
-
-
-def test_read_only_request_is_never_failed_for_not_writing():
-    """The web answer was correct and complete, then reported as
-    "I did not complete the requested workspace change" because
-    `_WORKSPACE_CHANGE_RE` matched the `modify` in "Do not modify files"."""
-    assert _request_requires_workspace_change(WEB_PROMPT) is False
-    assert _request_requires_workspace_change(RUN_SCRIPT_PROMPT) is False
-    # A genuine change request must still be gated.
-    assert _request_requires_workspace_change("fix the bug in app.py") is True
-
-
 def test_read_only_outranks_blanket_approval(prd_workspace: Path):
     """The run that ate qa_probe.py was under `--approval allow`. Approval mode
     answers "may I act without asking", not "may I ignore what you told me"."""
@@ -182,103 +105,11 @@ def test_read_only_blocks_every_mutating_tool(prd_workspace: Path, tool: str, ar
     assert (prd_workspace / "qa_probe.py").read_text(encoding="utf-8") == QA_PROBE
 
 
-# --- 2. a reported RESULT is not a file to write ------------------------------
-
-
-def test_command_output_never_overwrites_the_script_that_produced_it(tmp_path: Path):
-    """The whole failure, verbatim. The model did nothing wrong: it was asked
-    for the command output and it gave the command output."""
-    (tmp_path / "qa_probe.py").write_text(QA_PROBE, encoding="utf-8")
-    fallback = MarkdownWriteFallback(
-        AgentToolRegistry(tmp_path, approval_func=lambda _request: True)
-    )
-
-    result = fallback.maybe_write(RUN_SCRIPT_PROMPT, "Command output:\n```\n5\n```")
-
-    assert result.handled is False
-    assert (tmp_path / "qa_probe.py").read_text(encoding="utf-8") == QA_PROBE
-
-
-def test_output_block_is_refused_even_without_the_read_only_clause(tmp_path: Path):
-    """The content guards must stand alone - a user who does not think to say
-    "do not change files" is owed the same protection."""
-    (tmp_path / "qa_probe.py").write_text(QA_PROBE, encoding="utf-8")
-    fallback = MarkdownWriteFallback(
-        AgentToolRegistry(tmp_path, approval_func=lambda _request: True)
-    )
-
-    result = fallback.maybe_write(
-        "Run qa_probe.py and tell me the command output.", "Command output:\n```\n5\n```"
-    )
-
-    assert result.handled is False
-    assert (tmp_path / "qa_probe.py").read_text(encoding="utf-8") == QA_PROBE
-
-
-@pytest.mark.parametrize("literal", ["5", "hello", "done", '{"a": 1}', "42"])
-def test_a_bare_literal_is_not_python_source(literal: str):
-    """`ast.parse` accepts all of these, which is why the old "must at least
-    compile" gate let command output through as a .py replacement."""
-    from shamsu.agents.markdown_fallback import _parses_as_python
-
-    assert _parses_as_python(literal) is False
-    assert _parses_as_python("x = 1\n") is True
-    assert _parses_as_python("def f():\n    return 2\n") is True
-
-
-def test_a_small_file_is_not_a_free_target(tmp_path: Path):
-    """`_plausible_replacement` waived the ratio check entirely below 40 lines,
-    leaving the files a single stray token can destroy outright unprotected."""
-    from shamsu.agents.markdown_fallback import _plausible_replacement
-
-    target = tmp_path / "small.py"
-    target.write_text(QA_PROBE, encoding="utf-8")
-
-    assert _plausible_replacement(target, "5\n") is False
-    assert _plausible_replacement(target, QA_PROBE) is True
-
-
-def test_read_only_stops_the_fallback_writing_at_all(tmp_path: Path):
-    fallback = MarkdownWriteFallback(
-        AgentToolRegistry(tmp_path, approval_func=lambda _request: True)
-    )
-
-    result = fallback.maybe_write(
-        "create notes.py. Do not modify files.",
-        "```python\nprint('hi')\n```",
-        read_only=True,
-    )
-
-    assert result.handled is False
-    assert not (tmp_path / "notes.py").exists()
-
-
 # --- 3. naming a file must not hand the run to the PRD builder ----------------
-
-
-def test_creating_a_named_file_does_not_hijack_into_a_prd_build(prd_workspace: Path):
-    """`shamsu_smoke_note.md` was extracted as the "PRD path", failed to
-    resolve, and silently fell back to the workspace's only PRD - so a
-    one-sentence file request built a TaskFlow landing page instead."""
-    assert repl._resolve_build_prd(CREATE_FILE_PROMPT, prd_workspace) is None
-    assert repl._looks_like_prd_build_request(CREATE_FILE_PROMPT, prd_workspace) is False
-    assert "prd.build" not in repl._matching_route_labels(CREATE_FILE_PROMPT, prd_workspace)
 
 
 def test_dry_run_file_creation_does_not_hijack_either(prd_workspace: Path):
     assert repl._looks_like_prd_build_request(DRY_RUN_PROMPT, prd_workspace) is False
-
-
-def test_creating_a_named_file_from_prd_content_does_not_launch_the_product_builder(
-    prd_workspace: Path,
-):
-    prompt = (
-        "Create IMPLEMENTATION_NOTES.md from the TaskFlow PRD documentation. "
-        "Include an Out of Scope heading."
-    )
-
-    assert repl._looks_like_prd_build_request(prompt, prd_workspace) is False
-    assert repl._classify_route_label(prompt, prd_workspace) == "file.write"
 
 
 def test_a_real_prd_build_request_still_routes_to_prd_build(prd_workspace: Path):
@@ -295,41 +126,6 @@ def test_product_nouns_match_on_word_boundaries(prd_workspace: Path):
     assert repl._looks_like_prd_build_request(
         "create a wait list widget with a submit button", prd_workspace
     ) is False
-
-
-# --- 4. an explicit tool instruction is obeyed --------------------------------
-
-
-def test_use_web_search_actually_routes_to_web(prd_workspace: Path):
-    """Exposed by re-running the dogfood: fixing the bogus `file.write` route
-    revealed that nothing matched this prompt at all, so "Use web search to
-    find the release date" fell through to the tool-less QA brain and answered
-    from stale model memory - it returned the wrong YEAR. The phrase list had
-    "search the web" but not "web search"."""
-    assert repl._matching_route_labels(WEB_PROMPT, prd_workspace) == ["web"]
-
-
-def test_explicit_mcp_request_reaches_the_tool_calling_agent(prd_workspace: Path):
-    prompt = "Use the external MCP filesystem server to list the workspace root."
-
-    assert repl._classify_route_label(prompt, prd_workspace) == "mcp"
-
-
-@pytest.mark.parametrize("prompt", [
-    "look up the django auth docs",
-    "search online for the colyseus changelog",
-    "check on the web for the latest release",
-])
-def test_other_explicit_web_phrasings_still_route_to_web(prompt: str, prd_workspace: Path):
-    assert "web" in repl._matching_route_labels(prompt, prd_workspace)
-
-
-@pytest.mark.parametrize("prompt", [
-    "what does add() do in qa_probe.py",
-    "search for the parse function",
-])
-def test_local_questions_do_not_route_to_web(prompt: str, prd_workspace: Path):
-    assert "web" not in repl._matching_route_labels(prompt, prd_workspace)
 
 
 # --- 5. a slash command is a command, not a prompt ----------------------------

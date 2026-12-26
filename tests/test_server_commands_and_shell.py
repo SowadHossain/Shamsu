@@ -187,10 +187,19 @@ def test_the_translation_reaches_the_command_that_actually_runs(tmp_path: Path):
 def test_a_server_returns_promptly_and_keeps_serving(tmp_path: Path):
     """The whole point: 120s and exit 124 became seconds and a live port."""
     (tmp_path / "hello.txt").write_text("it serves", encoding="utf-8")
+    # Not `-m http.server`: that looks up the computer's network name before it
+    # answers, which took over a minute on CI's Macs and has nothing to do with
+    # whether SHAMSU leaves a server running.
+    (tmp_path / "serve.py").write_text(
+        "from http.server import SimpleHTTPRequestHandler\n"
+        "from socketserver import TCPServer\n"
+        "TCPServer(('127.0.0.1', 8791), SimpleHTTPRequestHandler).serve_forever()\n",
+        encoding="utf-8",
+    )
     runner = _runner(tmp_path)
 
     started = time.monotonic()
-    code, stdout, _ = runner.run("python -m http.server 8791", tmp_path)
+    code, stdout, _ = runner.run("python serve.py &", tmp_path)
     elapsed = time.monotonic() - started
 
     assert code == 0, "a server that is still up is the SUCCESS case"
@@ -200,8 +209,16 @@ def test_a_server_returns_promptly_and_keeps_serving(tmp_path: Path):
     # ...and it is genuinely reachable, which is what the agent could never do.
     from urllib.request import urlopen
 
-    with urlopen("http://localhost:8791/hello.txt", timeout=10) as response:
-        assert response.read().decode() == "it serves"
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            with urlopen("http://127.0.0.1:8791/hello.txt", timeout=10) as response:
+                assert response.read().decode() == "it serves"
+            break
+        except OSError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.5)
 
 
 def test_a_command_that_exits_on_its_own_is_reported_normally(tmp_path: Path):

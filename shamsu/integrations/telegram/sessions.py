@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import subprocess
 import time
 from collections.abc import Callable
@@ -13,8 +12,6 @@ from typing import Any, Protocol
 from shamsu.action_ledger import store as action_store
 from shamsu.action_ledger.context import clear_current_run, set_current_run
 from shamsu.action_ledger.ledger import start_run
-from shamsu.agents.chat_loop import AgentChatLoop, AgentLoopResult
-from shamsu.agents.simple_chat import simple_mode_enabled
 from shamsu.cli.request_lifecycle import finish_current_run
 from shamsu.integrations.telegram.approvals import TelegramApprovalBroker
 from shamsu.integrations.telegram.models import (
@@ -32,7 +29,6 @@ from shamsu.runtime.run_control import (
 )
 from shamsu.runtime.task_state import PlanStepStatus, RuntimeStateStore
 from shamsu.session.manager import SessionManager
-from shamsu.tools.agent_tools import AgentToolRegistry
 from shamsu.ui.progress import ProgressReporter
 
 
@@ -281,92 +277,36 @@ class LocalShamsuSessionGateway:
             raw_approval = (
                 approval_func if approval_func is not None else (lambda _request: False)
             )
-            if simple_mode_enabled():
-                # Through `build_simple_tools`, like the CLI and the web portal,
-                # so the APPROVAL POLICY is the same on all three. Built raw,
-                # this surface asked the broker about every single file write -
-                # the registry raises an ApprovalRequest for each one - and the
-                # broker turns each into a card with a 900s timeout. A turn that
-                # writes three files could spend its entire budget waiting for
-                # taps that the CLI never asks for, because `make_approval_func`
-                # auto-approves writes the sandbox has already fenced.
-                #
-                # It also restores `get_approval_override()`, which only that
-                # wrapper consults - the same omission that took
-                # `run_command_verify` from 3/3 to 0/3 when the CLI had it.
-                from shamsu.agents.simple_chat import build_simple_tools
+            # Through `build_simple_tools`, like the CLI and the web portal,
+            # so the APPROVAL POLICY is the same on all three. Built raw,
+            # this surface asked the broker about every single file write -
+            # the registry raises an ApprovalRequest for each one - and the
+            # broker turns each into a card with a 900s timeout. A turn that
+            # writes three files could spend its entire budget waiting for
+            # taps that the CLI never asks for, because `make_approval_func`
+            # auto-approves writes the sandbox has already fenced.
+            #
+            # It also restores `get_approval_override()`, which only that
+            # wrapper consults - the same omission that took
+            # `run_command_verify` from 3/3 to 0/3 when the CLI had it.
+            from shamsu.agents.simple_chat import build_simple_tools
 
-                tools = build_simple_tools(
-                    self.workspace,
-                    main_loop=None,
-                    console_approval=raw_approval,
-                    session_logger=logger,
-                    action_ledger=ledger,
-                )
-                # Telegram resumes the LATEST session in the workspace, which is
-                # normally the one the desktop REPL is in. Running the legacy
-                # loop here therefore wrote ITS tool vocabulary -
-                # `project.inspect`, `file.read`, `code.search`, and a `test.run`
-                # denied by an AUTHOR phase contract - straight into a
-                # simple-mode transcript, where the model then imitated calls it
-                # could not make. Observed live 2026-08-18; the desktop side
-                # showed no turn for it, because Telegram writes no chat log.
-                final = self._run_simple(text, logger, tools, ledger, progress, metadata)
-            else:
-                # The legacy path keeps the raw registry it has always had:
-                # `make_approval_func` encodes SIMPLE mode's policy, and applying
-                # it to a loop with different tools and a different contract
-                # would be a change nobody asked for.
-                tools = AgentToolRegistry(
-                    self.workspace,
-                    approval_func=raw_approval,
-                    session_logger=logger,
-                    action_ledger=ledger,
-                )
-                from shamsu.runtime.turn_stream import TurnEvent, TurnStream
-
-                session_id = str(getattr(logger, "session_id", "") or "")
-                stream = TurnStream(self.workspace, session_id, persist=bool(session_id))
-                card = self._attach_turn_card(stream, text, metadata)
-                if card is not None:
-                    progress.live_card = True
-                self._attach_desktop_mirror(stream)
-                event_seq = 0
-
-                def publish(kind: str, body: str = "", **data: Any) -> None:
-                    nonlocal event_seq
-                    event_seq += 1
-                    stream.publish(
-                        TurnEvent(
-                            seq=event_seq,
-                            kind=kind,
-                            text=body,
-                            data=data,
-                            turn_id=ledger.run_id,
-                            session_id=session_id,
-                            workspace=str(self.workspace),
-                            source="telegram",
-                        )
-                    )
-
-                publish("turn.start", text, prompt=text)
-
-                loop = AgentChatLoop(
-                    self.workspace,
-                    session_logger=logger,
-                    tools=tools,
-                    action_ledger=ledger,
-                    run_id=ledger.run_id,
-                    original_user_request=text,
-                    progress=progress,
-                    on_activity=lambda message: publish("activity", str(message)),
-                    max_runtime_seconds=_telegram_task_timeout_seconds(self.approval_broker),
-                )
-                result: AgentLoopResult = asyncio.run(loop.run(text))
-                final = result.final
-                publish("assistant", final)
-                status = getattr(result.status, "value", None) or str(result.status or "done")
-                publish("turn.end", status, status=status)
+            tools = build_simple_tools(
+                self.workspace,
+                main_loop=None,
+                console_approval=raw_approval,
+                session_logger=logger,
+                action_ledger=ledger,
+            )
+            # Telegram resumes the LATEST session in the workspace, which is
+            # normally the one the desktop REPL is in. Running the legacy
+            # loop here therefore wrote ITS tool vocabulary -
+            # `project.inspect`, `file.read`, `code.search`, and a `test.run`
+            # denied by an AUTHOR phase contract - straight into a
+            # simple-mode transcript, where the model then imitated calls it
+            # could not make. Observed live 2026-08-18; the desktop side
+            # showed no turn for it, because Telegram writes no chat log.
+            final = self._run_simple(text, logger, tools, ledger, progress, metadata)
             ledger.record_final_response(final)
             finish_current_run(self.workspace, ledger)
             progress.done("SHAMSU finished the task.")
@@ -458,9 +398,13 @@ class LocalShamsuSessionGateway:
         run_id = str(getattr(ledger, "run_id", "") or "") or (
             f"turn-{session_id or 'session'}-{int(time.time() * 1000)}"
         )
-        register_run(run_id, session_logger=logger, action_ledger=ledger)
+        run = register_run(run_id, session_logger=logger, action_ledger=ledger)
         try:
+            run.on_cancel = loop.cancel
             result = asyncio.run(loop.run(text))
+        except asyncio.CancelledError:
+            complete_run(run_id, RunStatus.CANCELLED, "Stopped by the user.")
+            return "Stopped. Changes made before you stopped are kept."
         except BaseException:
             # Including KeyboardInterrupt and the cancellation a /stop raises: a
             # turn that stays registered blocks every later message on this
@@ -644,16 +588,3 @@ def _format_progress_message(kind: str, message: str, payload: dict) -> str:
     if kind == "progress.failed":
         return f"Failed: {message}"
     return f"Working: {message}"
-
-
-def _telegram_task_timeout_seconds(approval_broker: TelegramApprovalBroker | None) -> float:
-    raw = os.environ.get("SHAMSU_TELEGRAM_TASK_TIMEOUT_SECONDS", "").strip()
-    if raw:
-        try:
-            value = float(raw)
-        except ValueError:
-            value = 0.0
-        if value > 0:
-            return value
-    approval_timeout = float(getattr(approval_broker, "decision_timeout_seconds", 900.0) or 900.0)
-    return max(1800.0, approval_timeout + 300.0)

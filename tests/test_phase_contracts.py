@@ -6,7 +6,7 @@ from shamsu.runtime.advanced_capabilities import (
     ADVANCED_CAPABILITY_CONTRACTS,
     AdvancedCapability,
 )
-from shamsu.runtime.phase_contracts import ExecutionPhase, phase_for_step
+from shamsu.runtime.phase_contracts import ExecutionPhase
 from shamsu.tools.agent_tools import AgentToolRegistry
 
 
@@ -172,24 +172,6 @@ def test_high_risk_repair_allows_file_edit_but_blocks_destructive_tool(tmp_path:
     assert delete.data["current_phase"] == "REPAIR"
     assert delete.data["phase_denied"] is True
     assert (tmp_path / "risky.py").exists()
-
-
-def test_phase_for_step_derives_author_and_verify():
-    author = phase_for_step(
-        allowed_tools=["read_file", "write_file"],
-        required_evidence=["file_changed"],
-        approval_required=True,
-        risk_level="medium",
-    )
-    verify = phase_for_step(
-        allowed_tools=["run_command"],
-        required_evidence=["test_passed"],
-        approval_required=False,
-        risk_level="low",
-    )
-
-    assert author == ExecutionPhase.AUTHOR
-    assert verify == ExecutionPhase.VERIFY
 
 
 def test_advanced_capability_contracts_have_order_and_evaluation_hooks():

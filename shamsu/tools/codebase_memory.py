@@ -297,13 +297,6 @@ class CodebaseMemoryAdapter:
                 }
         return {"ok": True, "message": health.message, "binary_path": health.binary_path}
 
-    def start_server(self, workspace: Path) -> dict[str, Any]:
-        """SHAMSU queries via CLI mode (stateless per-call), not a persistent MCP
-        server, so this only verifies the binary responds - it never claims a
-        server process was started."""
-        health = self.healthcheck(workspace)
-        return {"ok": health.ok, "mode": "cli", "message": health.message}
-
     # -- indexing -----------------------------------------------------------------
 
     def _cli_env(self, workspace: Path) -> dict[str, str]:
@@ -481,16 +474,8 @@ class CodebaseMemoryAdapter:
             return {"ok": False, "error": "Missing qualified_name."}
         return self.run_cli(workspace, "get_code_snippet", {"qualified_name": qualified_name}).to_dict()
 
-    def get_module_contract(self, workspace: Path, path: str) -> dict[str, Any]:
-        exports = self.get_exports(workspace, path)
-        imports = self.get_imports(workspace, path)
-        return {"ok": exports.get("ok", False) and imports.get("ok", False), "exports": exports, "imports": imports}
-
     def list_projects(self, workspace: Path) -> dict[str, Any]:
         return self.run_cli(workspace, "list_projects", {}).to_dict()
-
-    def index_status_raw(self, workspace: Path) -> dict[str, Any]:
-        return self.run_cli(workspace, "index_status", {}).to_dict()
 
     # -- project resolution -----------------------------------------------------
 

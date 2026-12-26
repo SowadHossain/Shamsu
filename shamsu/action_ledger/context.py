@@ -1,7 +1,7 @@
 """Optional ambient handle to the current run's ActionLedger.
 
 ActionLedger is explicitly threaded into the few classes that need it as a
-real constructor dependency (AgentChatLoop, CommandRunner, PatchEngine - see
+real constructor dependency (CommandRunner, PatchEngine - see
 their __init__ signatures). But SHAMSU's CLI dispatcher
 (shamsu/cli/repl.py::_handle_request) fans a single user prompt out across
 more than a dozen workflow functions that don't otherwise share a

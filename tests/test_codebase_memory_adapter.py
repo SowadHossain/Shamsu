@@ -1,8 +1,17 @@
 from __future__ import annotations
 
+import pytest
 
 from shamsu.abstract.types import AdapterResult
 from shamsu.tools.codebase_memory import CodebaseMemoryAdapter, is_local_uri
+
+
+@pytest.fixture
+def no_installed_binary(monkeypatch):
+    """This machine may really have codebase-memory-mcp on PATH."""
+    monkeypatch.delenv("SHAMSU_CODEBASE_MEMORY_CMD", raising=False)
+    monkeypatch.delenv("SHAMSU_CODEBASE_MEMORY_PATH", raising=False)
+    monkeypatch.setattr("shutil.which", lambda _name: None)
 
 
 def test_is_local_uri_accepts_localhost_variants():
@@ -29,7 +38,9 @@ def test_healthcheck_rejects_remote_uri(monkeypatch, tmp_path):
     assert "Rejected non-local" in health.message
 
 
-def test_healthcheck_accepts_local_uri_and_falls_through_to_binary_check(monkeypatch, tmp_path):
+def test_healthcheck_accepts_local_uri_and_falls_through_to_binary_check(
+    monkeypatch, tmp_path, no_installed_binary
+):
     monkeypatch.setenv("SHAMSU_CODEBASE_MEMORY_URI", "http://127.0.0.1:9749")
     adapter = CodebaseMemoryAdapter(tool_dir=tmp_path / "tools")
 
@@ -60,7 +71,7 @@ def test_resolve_binary_returns_none_when_nothing_is_configured(monkeypatch, tmp
     assert adapter.resolve_binary() is None
 
 
-def test_healthcheck_is_unavailable_when_binary_missing(tmp_path):
+def test_healthcheck_is_unavailable_when_binary_missing(tmp_path, no_installed_binary):
     adapter = CodebaseMemoryAdapter(tool_dir=tmp_path / "does-not-exist")
 
     health = adapter.healthcheck(tmp_path)
@@ -69,7 +80,7 @@ def test_healthcheck_is_unavailable_when_binary_missing(tmp_path):
     assert "not found" in health.message
 
 
-def test_run_cli_does_not_fake_success_when_binary_missing(tmp_path):
+def test_run_cli_does_not_fake_success_when_binary_missing(tmp_path, no_installed_binary):
     adapter = CodebaseMemoryAdapter(tool_dir=tmp_path / "does-not-exist")
 
     result = adapter.run_cli(tmp_path, "search_graph", {"name_pattern": "Foo"})
@@ -79,14 +90,13 @@ def test_run_cli_does_not_fake_success_when_binary_missing(tmp_path):
     assert result.to_dict()["ok"] is False
 
 
-def test_query_methods_return_dict_with_ok_false_when_tool_missing(tmp_path):
+def test_query_methods_return_dict_with_ok_false_when_tool_missing(tmp_path, no_installed_binary):
     adapter = CodebaseMemoryAdapter(tool_dir=tmp_path / "does-not-exist")
 
     assert adapter.get_exports(tmp_path, "foo.py")["ok"] is False
     assert adapter.get_imports(tmp_path, "foo.py")["ok"] is False
     assert adapter.get_references(tmp_path, "Foo")["ok"] is False
     assert adapter.get_impact(tmp_path, "foo.py")["ok"] is False
-    assert adapter.get_module_contract(tmp_path, "foo.py")["ok"] is False
 
 
 def test_index_workspace_installs_cbmignore_without_replacing_user_rules(monkeypatch, tmp_path):

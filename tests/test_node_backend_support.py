@@ -17,7 +17,7 @@ from shamsu.prd.requirements import (
 )
 from shamsu.prd.contract import PRDContract
 from shamsu.verify import semantic
-from shamsu.verify.gate import build_verification_plan, default_verify_command
+from shamsu.verify.gate import build_verification_plan
 
 
 def _contract(*stack: str) -> PRDContract:
@@ -75,22 +75,6 @@ def test_an_express_stack_owns_a_backend_component():
 
 
 # ── npm ENOENT ────────────────────────────────────────────────────────────
-
-
-def test_npm_install_is_not_run_before_a_manifest_exists():
-    """`npm install` with no package.json exits ENOENT, which reads as a broken
-    build rather than as "the manifest has not been written yet"."""
-    command = default_verify_command(["src/server.js"], stack_hint="node", lightweight=False)
-
-    assert command == ""
-
-
-def test_npm_install_runs_once_the_manifest_is_there():
-    command = default_verify_command(
-        ["package.json", "src/server.js"], stack_hint="node", lightweight=False
-    )
-
-    assert command == "npm install && npm run build"
 
 
 # ── semantic probe ────────────────────────────────────────────────────────

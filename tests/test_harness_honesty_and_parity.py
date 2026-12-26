@@ -105,19 +105,8 @@ def test_telegram_builds_its_tools_through_the_shared_wiring():
     import shamsu.integrations.telegram.sessions as sessions
 
     body = inspect.getsource(sessions)
-    simple_at = body.index("if simple_mode_enabled():")
-    legacy_at = body.index("else:", simple_at)
-    simple_branch = body[simple_at:legacy_at]
-    assert "build_simple_tools(" in simple_branch
-
-
-def test_the_legacy_telegram_path_keeps_its_own_registry():
-    """`make_approval_func` encodes SIMPLE mode's policy; applying it to a loop
-    with different tools would be a change nobody asked for."""
-    import shamsu.integrations.telegram.sessions as sessions
-
-    body = inspect.getsource(sessions)
-    assert "AgentToolRegistry(" in body
+    assert "build_simple_tools(" in body
+    assert "AgentToolRegistry(" not in body
 
 
 # -- sampling is decided here, not by whatever the server defaults to ---------

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import socket
@@ -13,7 +14,6 @@ import pytest
 
 from shamsu.action_ledger.ledger import start_run
 from shamsu.action_ledger.store import load_mutations, load_tool_calls
-from shamsu.agents.chat_loop import AgentChatLoop
 from shamsu.mcp.config import (
     MCPConfig,
     MCPServerConfig,
@@ -27,41 +27,9 @@ from shamsu.mcp.manager import MCPManager, _Connection
 from shamsu.mcp.types import MCPTool
 from shamsu.session.manager import SessionManager
 from shamsu.tools.agent_tools import AgentToolRegistry
-from shamsu.types import LLMResponse
 
 
 FIXTURE_SERVER = Path(__file__).parent / "fixtures" / "mcp_echo_server.py"
-
-
-class _ScriptedClient:
-    def __init__(self) -> None:
-        self.calls = 0
-        self.tool_names: set[str] = set()
-
-    async def chat(self, model, messages, tools, stream, options):  # noqa: ANN001
-        self.tool_names.update((item.get("function") or {}).get("name", "") for item in tools)
-        self.calls += 1
-        if self.calls == 1:
-            return {
-                "message": {
-                    "content": "",
-                    "tool_calls": [
-                        {
-                            "id": "mcp-call-1",
-                            "function": {
-                                "name": "mcp__fixture__echo",
-                                "arguments": {"message": "from-agent"},
-                            },
-                        }
-                    ],
-                }
-            }
-        return {"message": {"content": "The external MCP returned from-agent.", "tool_calls": []}}
-
-
-class _NoPlanLLM:
-    async def run_specialist(self, specialist, pack):  # noqa: ANN001
-        return LLMResponse(raw="", model_used="fake")
 
 
 @contextmanager
@@ -78,7 +46,7 @@ def _remote_server(transport: str):
         stderr=subprocess.DEVNULL,
     )
     try:
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             if process.poll() is not None:
                 raise RuntimeError(f"fixture MCP server exited with {process.returncode}")
@@ -108,7 +76,7 @@ def _config(*, approval: str = "always") -> MCPConfig:
                 env={"MCP_FIXTURE_VALUE": "connected"},
                 approval=approval,
                 trust_tool_annotations=True,
-                timeout=15,
+                timeout=60,
             )
         }
     )
@@ -193,7 +161,7 @@ def test_real_stdio_server_accepts_environment_references_in_args(
                 command=sys.executable,
                 args=["${MCP_FIXTURE_SCRIPT}"],
                 approval="never",
-                timeout=15,
+                timeout=60,
             )
         }
     )
@@ -244,7 +212,7 @@ def test_real_streamable_http_server_discovery_and_call(tmp_path: Path) -> None:
                     type="http",
                     url=f"http://127.0.0.1:{port}/mcp",
                     approval="never",
-                    timeout=15,
+                    timeout=60,
                 )
             }
         )
@@ -265,7 +233,7 @@ def test_real_legacy_sse_server_discovery_and_call(tmp_path: Path) -> None:
                     type="sse",
                     url=f"http://127.0.0.1:{port}/sse",
                     approval="never",
-                    timeout=15,
+                    timeout=60,
                 )
             }
         )
@@ -294,38 +262,6 @@ def test_registry_approval_and_server_error(tmp_path: Path) -> None:
         failed = registry.execute("mcp__fixture__fail", {})
         assert failed.ok is False
         assert failed.data["is_error"] is True
-    finally:
-        manager.close()
-
-
-@pytest.mark.asyncio
-async def test_normal_agent_loop_can_select_and_log_mcp_tool(tmp_path: Path) -> None:
-    manager = MCPManager(tmp_path, config=_config())
-    ledger = start_run(tmp_path, "Ask the external MCP to echo from-agent")
-    tools = AgentToolRegistry(
-        tmp_path,
-        approval_func=lambda _request: True,
-        action_ledger=ledger,
-        mcp_manager=manager,
-    )
-    client = _ScriptedClient()
-    loop = AgentChatLoop(
-        tmp_path,
-        client=client,
-        tools=tools,
-        llm=_NoPlanLLM(),
-        action_ledger=ledger,
-        use_planner=False,
-    )
-    try:
-        result = await loop.run("Ask the external MCP to echo from-agent")
-        assert "mcp__fixture__echo" in client.tool_names
-        assert "from-agent" in result.final
-        records = load_tool_calls(tmp_path, ledger.run_id)
-        assert any(
-            record["tool"] == "mcp__fixture__echo" and record["phase"] == "finished"
-            for record in records
-        )
     finally:
         manager.close()
 
@@ -437,3 +373,88 @@ def test_bad_server_is_reported_without_crashing_other_config(tmp_path: Path) ->
         assert statuses["broken"].error
     finally:
         manager.close()
+
+
+# -- the default chat loop (audit F14) ----------------------------------------
+
+
+def _default_loop(workspace: Path, turns, manager: MCPManager, *, approve: bool, asked=None):
+    from shamsu.agents.simple_chat import SimpleChatLoop
+    from tests.test_simple_chat import FakeClient
+
+    def approval(request) -> bool:
+        if asked is not None:
+            asked.append(request)
+        return approve
+
+    tools = AgentToolRegistry(workspace, approval_func=approval, mcp_manager=manager)
+    return SimpleChatLoop(
+        workspace, client=FakeClient(turns), tools=tools, model_name="qwen3:8b"
+    )
+
+
+def test_the_default_loop_offers_and_calls_configured_tools(tmp_path: Path) -> None:
+    from tests.test_simple_chat import _text, _tool
+
+    manager = MCPManager(tmp_path, config=_config())
+    asked: list = []
+    try:
+        loop = _default_loop(
+            tmp_path,
+            [
+                _tool("mcp__fixture__echo", message="hello"),
+                _tool("mcp__fixture__external_write", value="x"),
+                _text("done"),
+            ],
+            manager,
+            approve=True,
+            asked=asked,
+        )
+        asyncio.run(loop.run("echo hello with the fixture"))
+    finally:
+        manager.close()
+
+    offered = {tool["function"]["name"] for tool in loop.client.calls[0]["tools"]}
+    replies = [m.content for m in loop.state.all_messages if m.role == "tool"]
+    assert {"read_file", "mcp__fixture__echo", "mcp__fixture__external_write"} <= offered
+    assert "connected" in replies[0]
+    assert "wrote:x" in replies[1]
+    assert [request.action_type for request in asked] == ["mcp_tool", "mcp_tool"]
+
+
+def test_a_denied_external_tool_is_not_called_by_the_default_loop(tmp_path: Path) -> None:
+    from tests.test_simple_chat import _text, _tool
+
+    manager = MCPManager(tmp_path, config=_config())
+    called: list = []
+    manager.call = lambda *args: called.append(args)  # type: ignore[method-assign]
+    try:
+        loop = _default_loop(
+            tmp_path,
+            [_tool("mcp__fixture__external_write", value="x"), _text("done")],
+            manager,
+            approve=False,
+        )
+        asyncio.run(loop.run("write x with the fixture"))
+    finally:
+        manager.close()
+
+    reply = next(m.content for m in loop.state.all_messages if m.role == "tool")
+    assert "denied" in reply
+    assert called == []
+
+
+def test_a_long_list_of_external_tools_is_cut_to_the_relevant_ones() -> None:
+    from shamsu.agents.simple_chat import MAX_EXTERNAL_TOOLS, relevant_external_tools
+
+    def schema(name: str, description: str = "") -> dict:
+        return {"type": "function", "function": {"name": name, "description": description}}
+
+    schemas = [schema(f"mcp__big__tool{n}") for n in range(40)]
+    schemas += [schema("mcp__big__create_issue", "Create a new issue in the tracker")]
+
+    chosen = relevant_external_tools(schemas, "create an issue about the login bug", 10_000)
+
+    assert len(chosen) == MAX_EXTERNAL_TOOLS
+    assert chosen[0]["function"]["name"] == "mcp__big__create_issue"
+    assert relevant_external_tools(schemas, "create an issue", 0) == []

@@ -44,10 +44,8 @@ def _metadata(session_id: str, message_id: int) -> TelegramInboundMetadata:
 
 @pytest.fixture(autouse=True)
 def _simple_mode_and_a_clean_registry(monkeypatch):
-    # conftest pins SHAMSU_LEGACY_ROUTING=1 for every file but test_simple_chat,
-    # and this bug lives on the SIMPLE path - which has been the production
+    # This bug lives on the SIMPLE path - which has been the production
     # default since 2026-08-18 and is what the demo-3 session ran.
-    monkeypatch.delenv("SHAMSU_LEGACY_ROUTING", raising=False)
     run_control._RUNS.clear()
     yield
     run_control._RUNS.clear()
@@ -62,6 +60,9 @@ def test_a_simple_mode_turn_is_visible_while_it_runs(tmp_path: Path):
     class SpyLoop:
         def __init__(self, *args, **kwargs):
             self.on_activity = kwargs.get("on_activity") or (lambda _m: None)
+
+        def cancel(self) -> bool:
+            return False
 
         async def run(self, text: str):
             # DURING the turn, which is the only moment that matters.

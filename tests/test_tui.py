@@ -1483,12 +1483,16 @@ def test_the_input_box_grows_but_is_bounded():
 # -- what is running around the session ------------------------------------
 
 
-def test_services_are_sampled_not_polled(tmp_path):
+def test_services_are_sampled_not_polled(tmp_path, monkeypatch):
     """The toolbar repaints five times a second and these answers come from a
     SQLite lease table - one query per 200ms for a number that changes when you
     type a command would be absurd."""
+    from shamsu.cli import tui
     from shamsu.cli.tui import Services
 
+    # Twenty repaints at one instant. On the real clock a slow machine let the
+    # reading go stale in between, which is correct and failed the test.
+    monkeypatch.setattr(tui.time, "monotonic", lambda: 1000.0)
     services = Services(tmp_path)
     taken: list[int] = []
 

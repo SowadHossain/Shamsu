@@ -1,66 +1,7 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
 
-from shamsu.agents.orchestrator import AgentOrchestrator
-from shamsu.session.manager import SessionManager
-from shamsu.session.memory import ConversationMemory
 from shamsu.tools.workspace import MentionResolver, WorkspaceTool
-
-
-def test_orchestrator_lists_workspace_files_before_model(tmp_path):
-    (tmp_path / "README.md").write_text("# Demo\n", encoding="utf-8")
-    (tmp_path / "app").mkdir()
-
-    result = AgentOrchestrator(tmp_path).run("what files do i have here?")
-
-    assert result.handled
-    assert result.action == "workspace.files"
-    assert "README.md" in result.message
-    assert "app" in result.message
-
-
-def test_orchestrator_reports_workspace_location_before_model(tmp_path):
-    result = AgentOrchestrator(tmp_path).run("what folder are you in rn?")
-
-    assert result.handled
-    assert result.action == "workspace.location"
-    assert str(tmp_path) in result.message
-
-
-def test_capabilities_question_answered_from_real_registry(tmp_path):
-    # "what tools can you use?" must be handled deterministically (not routed to
-    # the tool-less QA brain) and list the tools SHAMSU can actually call.
-    result = AgentOrchestrator(tmp_path).run("what tools can you use?")
-
-    assert result.handled
-    assert result.action == "capabilities"
-    for tool_name in ("read_file", "write_file", "run_command", "find_file", "ask_user"):
-        assert tool_name in result.message
-
-
-def test_conversation_memory_resolves_web_followup_from_prior_turn(tmp_path):
-    logger = SessionManager(tmp_path).create_session("Memory")
-    logger.log("user.prompt", {"prompt": "what is the weather in Dhaka today?"}, "User")
-    logger.log("assistant.message", {"message": "I need web access for current weather."}, "Assistant")
-    logger.log("user.prompt", {"prompt": "check on the web"}, "User")
-
-    memory = ConversationMemory.from_session(logger)
-
-    assert memory.resolve_followup("check on the web") == (
-        "what is the weather in Dhaka today? Please check on the web for this."
-    )
-
-
-def test_orchestrator_uses_session_memory_for_followup(tmp_path):
-    logger = SessionManager(tmp_path).create_session("Memory")
-    logger.log("user.prompt", {"prompt": "open http://127.0.0.1:8000"}, "User")
-    logger.log("user.prompt", {"prompt": "open it"}, "User")
-
-    result = AgentOrchestrator(tmp_path, session_logger=logger).run("open it")
-
-    assert "http://127.0.0.1:8000" in result.effective_input
-    assert "browser" in result.effective_input.lower()
 
 
 def test_mention_resolver_reads_file_inside_workspace(tmp_path):
@@ -71,44 +12,6 @@ def test_mention_resolver_reads_file_inside_workspace(tmp_path):
     assert context.resolved
     assert context.kind == "file"
     assert "This is the project" in context.content
-
-
-def test_orchestrator_adds_plain_filename_context_for_questions(tmp_path):
-    (tmp_path / "qa_probe.py").write_text(
-        "def add(a, b):\n    return a + b\n",
-        encoding="utf-8",
-    )
-
-    result = AgentOrchestrator(tmp_path).run(
-        "What does qa_probe.py do? Do not change files."
-    )
-
-    assert result.handled is False
-    assert "# @qa_probe.py (file)" in result.context
-    assert "def add(a, b)" in result.context
-
-
-def test_orchestrator_deduplicates_at_and_plain_filename_context(tmp_path):
-    (tmp_path / "qa_probe.py").write_text("print(5)\n", encoding="utf-8")
-
-    result = AgentOrchestrator(tmp_path).run(
-        "Using @qa_probe.py, tell me what qa_probe.py does."
-    )
-
-    assert result.context.count("# @qa_probe.py (file)") == 1
-
-
-def test_mutation_with_file_mentions_continues_to_coding_workflow(tmp_path):
-    (tmp_path / "app.py").write_text("value = 1\n", encoding="utf-8")
-    (tmp_path / "schema.sql").write_text("CREATE TABLE items (id INTEGER);\n", encoding="utf-8")
-
-    result = AgentOrchestrator(tmp_path).run(
-        "Fix the wiring bugs in app.py and schema.sql."
-    )
-
-    assert result.handled is False
-    assert result.action == ""
-    assert "# @app.py (file)" in result.context
 
 
 def test_mention_resolver_reads_quoted_path_with_spaces(tmp_path):
@@ -211,33 +114,6 @@ def test_mention_resolver_reads_pdf_via_extractor(monkeypatch, tmp_path):
     assert contexts[0].resolved
     assert contexts[0].kind == "file"
     assert "Milestone 1: Setup the game" in contexts[0].content
-
-
-def test_weather_without_location_asks_before_web(tmp_path):
-    result = AgentOrchestrator(tmp_path).run("what is the weather today?")
-
-    assert result.handled
-    assert result.action == "web.needs_location"
-    assert "Which location" in result.message
-
-
-def test_read_only_turn_does_not_auto_build_code_memory_index(tmp_path):
-    class RecordingAbstract:
-        def __init__(self):
-            self.auto_build: list[bool] = []
-
-        def ensure_ready(self, auto_build=True):
-            self.auto_build.append(auto_build)
-            return SimpleNamespace(allowed=True, reason="", status=None)
-
-    abstract = RecordingAbstract()
-
-    result = AgentOrchestrator(tmp_path, abstract_service=abstract).run(
-        "Run calc.py and report output. Do not change files."
-    )
-
-    assert result.handled is False
-    assert abstract.auto_build == [False]
 
 
 def test_read_file_extracts_pdf_text(tmp_path):

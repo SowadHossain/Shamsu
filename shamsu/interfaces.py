@@ -14,7 +14,7 @@ from typing import Optional
 
 from shamsu.types import (
     SearchResult, ContextPack, LLMResponse, RoutingDecision,
-    ApprovalRequest, CommandRisk, ParsedPRD, TestRunResult,
+    ParsedPRD, TestRunResult,
 )
 
 
@@ -68,20 +68,6 @@ class ILLMManager(ABC):
 # ─────────────────────────────────────────────────────────────────────────
 # Dev C owns: cli/, safety/, prd/, tools/
 # ─────────────────────────────────────────────────────────────────────────
-
-class ISafetyManager(ABC):
-    @abstractmethod
-    def validate_path(self, path: str | Path) -> Path: ...
-
-    @abstractmethod
-    def classify_command(self, cmd: str) -> CommandRisk: ...
-
-    @abstractmethod
-    def redact(self, text: str) -> str: ...
-
-    @abstractmethod
-    def ask_approval(self, request: ApprovalRequest) -> bool: ...
-
 
 class IPRDParser(ABC):
     @abstractmethod

@@ -53,7 +53,6 @@ MISSING_EXPORT_RE = re.compile(
     re.IGNORECASE,
 )
 MODULE_PATH_RE = re.compile(r"(?:module|Module)\s+['\"](?P<module>[^'\"]+)['\"]|requested module ['\"](?P<requested>[^'\"]+)['\"]")
-IMPORT_FROM_RE = re.compile(r"import\s+[^;\n]*\b(?P<name>[A-Za-z_$][\w$]*)\b[^;\n]*\s+from\s+['\"](?P<module>[^'\"]+)['\"]")
 EXPORT_RE = re.compile(
     r"^\s*export\s+(?:declare\s+)?(?:(?:async\s+)?function|const|let|var|class|interface|type|enum)\s+([A-Za-z_$][\w$]*)\b|"
     r"^\s*export\s*\{([^}]+)\}|^\s*export\s+default\b",

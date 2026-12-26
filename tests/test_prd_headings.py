@@ -4,13 +4,7 @@ from __future__ import annotations
 import pytest
 
 from shamsu.prd.contract import extract_contract
-from shamsu.prd.headings import (
-    MODEL_ROLES,
-    _parse_model_mappings,
-    apply_heading_aliases,
-    normalize_heading,
-    resolve_headings,
-)
+from shamsu.prd.headings import apply_heading_aliases, normalize_heading, resolve_headings
 from shamsu.types import ParsedPRD
 
 
@@ -128,36 +122,3 @@ class TestExtractContractIntegration:
         assert any(
             "200ms" in item for item in contract_obj.nonfunctional_requirements
         )
-
-
-class TestModelMappingParsing:
-    def test_roles_map_onto_canonical_terms(self):
-        raw = (
-            '{"mappings": [{"heading": "12. Circulation Management", '
-            '"role": "features"}]}'
-        )
-        aliases = _parse_model_mappings(raw, ["12. Circulation Management"])
-        assert aliases == {"12. Circulation Management": "features"}
-
-    def test_heading_is_matched_even_if_the_model_reformats_it(self):
-        raw = '{"mappings": [{"heading": "circulation management", "role": "features"}]}'
-        aliases = _parse_model_mappings(raw, ["12. Circulation Management"])
-        assert aliases == {"12. Circulation Management": "features"}
-
-    def test_none_role_produces_no_alias(self):
-        raw = '{"mappings": [{"heading": "48. Success Metrics", "role": "none"}]}'
-        assert _parse_model_mappings(raw, ["48. Success Metrics"]) == {}
-
-    def test_unknown_role_is_ignored(self):
-        raw = '{"mappings": [{"heading": "X", "role": "nonsense"}]}'
-        assert _parse_model_mappings(raw, ["X"]) == {}
-
-    def test_malformed_output_yields_no_aliases(self):
-        assert _parse_model_mappings("not json at all", ["X"]) == {}
-        assert _parse_model_mappings("[1, 2, 3]", ["X"]) == {}
-
-    def test_every_role_maps_to_a_known_term(self):
-        from shamsu.prd.headings import CANONICAL_TERMS
-
-        for role, term in MODEL_ROLES.items():
-            assert term == "" or term in CANONICAL_TERMS, role

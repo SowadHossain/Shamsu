@@ -35,9 +35,8 @@ asked to change something and changed nothing is not finished: it is nudged
 once, whether or not the reply happened to name a file, because requiring a
 filename made the check blind exactly where workspaces are small.
 
-Deliberately separate from :class:`~shamsu.agents.chat_loop.AgentChatLoop`.
-Adding a "simple" flag to a 5,000-line class with 30 constructor parameters is
-how this codebase ended up with two orchestrators in the first place.
+This is the only loop. The router, planner and tool loop it replaced were
+removed on 2026-12-26.
 """
 from __future__ import annotations
 
@@ -91,6 +90,7 @@ from shamsu.agents.simple_outline import (
 )
 from shamsu.agents.simple_prompt import simple_system_prompt
 from shamsu.safety.approval_context import get_approval_override
+from shamsu.safety.sandbox import SecurityError
 from shamsu.agents.simple_tests import detect_test_command
 from shamsu.agents.simple_verify import PROBLEM as VERIFY_PROBLEM
 from shamsu.agents.simple_verify import SKIPPED as VERIFY_SKIPPED
@@ -125,6 +125,7 @@ from shamsu.tools.agent_tools import (
     MAX_READ_CHARS,
     AgentToolRegistry,
 )
+from shamsu.tools.executor import STOP_EVENT
 from shamsu.types import CommandRisk, ToolResult
 
 # Bounded so a confused model cannot loop forever. Generous, because each round
@@ -490,11 +491,6 @@ def _prompt_is_active() -> bool:
         return prompt_is_active()
     except Exception:
         return False
-
-
-def simple_mode_enabled() -> bool:
-    """Whether the simple path is the default. Legacy routing is opt-in."""
-    return not os.environ.get("SHAMSU_LEGACY_ROUTING", "").strip()
 
 
 def max_ctx() -> int:
@@ -1945,6 +1941,37 @@ def active_tool_schemas(
     return _without_unavailable_families(schemas, available)
 
 
+#: Most external (MCP) tools offered in one turn, and the share of the window
+#: their schemas may take. One server can publish forty, and a small model picks
+#: badly from a long list.
+MAX_EXTERNAL_TOOLS = 6
+EXTERNAL_TOOLS_RATIO = 0.08
+
+
+def relevant_external_tools(
+    schemas: list[dict[str, Any]], request: str, budget_tokens: int
+) -> list[dict[str, Any]]:
+    """The few MCP tools worth offering for *request*, best match first."""
+    wanted = set(re.findall(r"[a-z0-9]{3,}", (request or "").lower()))
+
+    def score(schema: dict[str, Any]) -> tuple[int, int]:
+        function = schema.get("function") or {}
+        named = set(re.findall(r"[a-z0-9]{3,}", str(function.get("name") or "").lower()))
+        described = set(
+            re.findall(r"[a-z0-9]{3,}", str(function.get("description") or "").lower())
+        )
+        return (len(wanted & named), len(wanted & described))
+
+    chosen: list[dict[str, Any]] = []
+    spent = 0
+    for schema in sorted(schemas, key=score, reverse=True):
+        cost = count_tokens(json.dumps(schema, ensure_ascii=False))
+        if len(chosen) < MAX_EXTERNAL_TOOLS and spent + cost <= budget_tokens:
+            chosen.append(schema)
+            spent += cost
+    return chosen
+
+
 def _narrowed_by_request(
     schemas: list[dict[str, Any]], request: str
 ) -> list[dict[str, Any]]:
@@ -2091,8 +2118,8 @@ SIMPLE_TRANSCRIPT_TOOLS = frozenset(SIMPLE_TOOLS) | {"verify"}
 # correct, but it costs a round each time and the model rarely takes the hint.
 # Two things put them in front of the model anyway:
 #
-#   1. A legacy-routed SHAMSU (`SHAMSU_LEGACY_ROUTING=1`, or an older build)
-#      sharing the workspace appends ITS calls to the same session transcript.
+#   1. An older build of SHAMSU sharing the workspace appended ITS calls to the
+#      same session transcript.
 #      Live 2026-08-18 that happened: `project.inspect`, `file.read`,
 #      `code.search` and `test.run` landed in the history of a simple-mode
 #      session, and the model - reasonably - kept calling what it could see
@@ -2359,6 +2386,8 @@ def normalize_arguments(tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
     `ask_user.options` and `memory_remember.tags`, and a fix per tool is three
     chances to fix two of them.
     """
+    if tool.startswith("mcp__"):
+        return dict(arguments or {})  # an external tool names its own arguments
     per_tool = _TOOL_ARG_ALIASES.get(tool, {})
     listish = _LIST_ARGUMENTS.get(tool, ())
     normalized: dict[str, Any] = {}
@@ -2399,14 +2428,49 @@ def command_needs_approval(command: str) -> bool:
     text = (command or "").strip()
     if not text:
         return True
-    if _READ_ONLY_GIT.match(text) or _READ_ONLY_COMMANDS.match(text):
-        return False
-    try:
-        from shamsu.safety.commands import classify_command
+    from shamsu.safety.commands import classify_command, every_command_is
 
-        return classify_command(text) != CommandRisk.SAFE
-    except Exception:
+    def only_looks(piece: str) -> bool:
+        return bool(
+            _READ_ONLY_GIT.match(piece)
+            or _READ_ONLY_COMMANDS.match(piece)
+            or classify_command(piece) == CommandRisk.SAFE
+        )
+
+    # Each command in the line, not just the first: `git status & del x` used to
+    # run unasked because it starts with something harmless.
+    return classify_command(text) == CommandRisk.BLOCKED or not every_command_is(text, only_looks)
+
+
+_ONLY_LOOKS_RE = re.compile(
+    r"^(?:cd|chdir|pushd|popd|echo|printf|true|exit|sleep|set|export|mkdir|cls|clear"
+    r"|git)\b|\s(?:--version|-V|--help|-h|/\?)$",
+    re.IGNORECASE,
+)
+
+
+def _exercises_something(tool: str, arguments: dict[str, Any]) -> bool:
+    """Whether a successful run says anything about the code.
+
+    `echo hello` exits 0 too, and used to be enough to mark "Payments complete
+    correctly" as verified. This cannot tell whether a run is the RIGHT check -
+    only that a command which merely prints, lists or looks is not one.
+    """
+    if tool == "run_tests":
         return True
+    from shamsu.safety.commands import split_shell_command
+
+    command = str(arguments.get("command") or "")
+    pieces = split_shell_command(command) or [command.strip()]
+    return any(
+        not (_ONLY_LOOKS_RE.search(piece) or _READ_ONLY_COMMANDS.match(piece))
+        for piece in pieces
+        if piece
+    )
+
+
+def _is_prose_file(arguments: dict[str, Any]) -> bool:
+    return Path(str(arguments.get("filepath") or "")).suffix.lower() in {".md", ".txt", ".rst"}
 
 
 def make_approval_func(console_approval: Any, *, main_loop: Any = None) -> Any:
@@ -2911,6 +2975,12 @@ class SimpleChatLoop:
         self._available_families: frozenset[str] = frozenset(
             CONDITIONAL_TOOL_FAMILIES
         )
+        # The turn in flight, so `cancel` can reach it from another thread.
+        self._turn_task: tuple[asyncio.AbstractEventLoop, asyncio.Task[Any]] | None = None
+        self._stop_event = threading.Event()
+        self._denied_this_turn = 0
+        # Tools from configured MCP servers, chosen once per turn likewise.
+        self._external_schemas: list[dict[str, Any]] = []
         self._calls_since_elide = 0
         # Said once per loop, not once per round.
         self._warned_filling = False
@@ -3152,6 +3222,12 @@ class SimpleChatLoop:
         """
         started = time.perf_counter()
         self._turn_failures = []
+        self._denied_this_turn = 0
+        self._stop_event = threading.Event()
+        stop_token = STOP_EVENT.set(self._stop_event)
+        task = asyncio.current_task()
+        if task is not None:
+            self._turn_task = (asyncio.get_running_loop(), task)
         # A fresh turn id and a fresh sequence per turn: renderers dedupe and
         # reorder on `seq`, and a counter that carried across turns would make
         # "everything after N" mean different things on different surfaces.
@@ -3160,6 +3236,17 @@ class SimpleChatLoop:
         self._publish("turn.start", user_input, prompt=user_input)
         try:
             result = await self._run_turn(user_input)
+        except asyncio.CancelledError:
+            # Ends a command still running on a worker thread.
+            self._stop_event.set()
+            elapsed = time.perf_counter() - started
+            self._publish(
+                "turn.end",
+                _turn_verdict(elapsed, (), stopped=True),
+                status="cancelled",
+                elapsed=elapsed,
+            )
+            raise
         except BaseException as exc:  # noqa: BLE001 - re-raised; the stream must not lie
             self._publish("error", f"{type(exc).__name__}: {exc}")
             self._publish(
@@ -3169,6 +3256,9 @@ class SimpleChatLoop:
                 elapsed=time.perf_counter() - started,
             )
             raise
+        finally:
+            self._turn_task = None
+            STOP_EVENT.reset(stop_token)
         elapsed = time.perf_counter() - started
         if result.error:
             self._publish("error", result.error)
@@ -3181,7 +3271,8 @@ class SimpleChatLoop:
         # is incomplete must not be reported as finished.
         if result.stopped:
             status = "stopped"
-        elif result.truncated:
+        elif result.truncated or self._denied_this_turn:
+            # A step the user refused did not happen, so this is not a success.
             status = "incomplete"
         else:
             status = "done"
@@ -3194,6 +3285,7 @@ class SimpleChatLoop:
                 stopped=result.stopped,
                 failures=failures,
                 truncated=result.truncated,
+                denied=self._denied_this_turn,
                 contract=self._contract_verdict(),
                 corrections=self._corrections_this_turn,
                 elisions=self._elisions_this_turn,
@@ -3217,10 +3309,30 @@ class SimpleChatLoop:
         except Exception:  # noqa: BLE001 - a note must never fail a turn
             pass
         self._record_contract_state()
+        if self.action_ledger is not None and (result.error or result.stopped):
+            # Read by the run's outcome, and so by the exit code. Without it a
+            # model that could not be reached was a successful run.
+            self.action_ledger.log_event(
+                "agent_stopped", reason=(result.error or result.final)[:400]
+            )
         self._note_a_plan_that_was_never_written()
         if result.changed_files:
             await asyncio.to_thread(self._refresh_code_graph)
         return result
+
+    def cancel(self) -> bool:
+        """Stop the turn in flight, from any thread. False when none is running."""
+        running = self._turn_task
+        if running is None:
+            return False
+        self._stop_event.set()
+        loop, task = running
+        with contextlib.suppress(RuntimeError):  # it ended in between
+            loop.call_soon_threadsafe(task.cancel)
+        return True
+
+    def stopping(self) -> bool:
+        return self._stop_event.is_set()
 
     def _refresh_code_graph(self) -> None:
         """Re-sync the code graph after a turn that changed files.
@@ -3372,6 +3484,11 @@ class SimpleChatLoop:
         self._available_families = await asyncio.to_thread(
             available_tool_families, self.workspace
         )
+        self._external_schemas = relevant_external_tools(
+            await asyncio.to_thread(self.tools.external_tool_schemas),
+            user_input,
+            int(self._ceiling() * EXTERNAL_TOOLS_RATIO),
+        )
         # Once per turn, like the roster: a project does not change its language
         # or its test runner between rounds, and `_fixed_overhead` has to charge
         # for what will really be sent.
@@ -3483,7 +3600,11 @@ class SimpleChatLoop:
                     )
                 return self._stop(message, round_index, tool_calls, changed, error=str(exc))
 
-            turn = parse_model_turn(response, set(SIMPLE_TOOLS))
+            turn = parse_model_turn(
+                response,
+                set(SIMPLE_TOOLS)
+                | {str(item["function"]["name"]) for item in self._external_schemas},
+            )
             if not turn.tool_calls:
                 text = (turn.text or "").strip()
                 if not text:
@@ -4210,6 +4331,7 @@ class SimpleChatLoop:
                 active_tool_schemas(
                     num_ctx, self._tool_category, self._available_families, self._request
                 )
+                + self._external_schemas
             )
             if model_supports_native_tools(self.model_name)
             else []
@@ -4326,43 +4448,6 @@ class SimpleChatLoop:
             return
         try:
             self.action_ledger.log_notice(message)
-        except Exception:
-            pass
-
-    #: Writing tools this loop executes itself, in `_execute`, instead of
-    #: handing to the registry. The registry journals a mutation for everything
-    #: it runs; these had nobody doing it, so a file they changed never reached
-    #: `summary.json:changed_files` - and a turn whose only edit was a
-    #: `replace_symbol` reported that nothing happened. Live 2026-08-21: calc.py
-    #: was correctly fixed and the run closed "failed" with `changed_files: []`.
-    _SELF_EXECUTED_WRITERS = frozenset({"replace_symbol", "append_file"})
-
-    def _ledger_mutation(
-        self, name: str, arguments: dict[str, Any], result: ToolResult
-    ) -> None:
-        """Journal a write this loop performed itself.
-
-        Deliberately narrow: anything the registry ran has already recorded its
-        own mutation with real hashes and a rollback, and a second record would
-        double-count the file in every changed-files list."""
-        if self.action_ledger is None or name not in self._SELF_EXECUTED_WRITERS:
-            return
-        path = str(
-            (result.data or {}).get("resolved_filepath")
-            or arguments.get("filepath")
-            or ""
-        ).strip()
-        if not path:
-            return
-        try:
-            self.action_ledger.log_mutation_finished(
-                f"txn_{name}_{self._event_seq}",
-                "applied",
-                [path],
-                # No transaction and no backup: this write went straight to
-                # disk, so promising a rollback would be a lie.
-                rollback_available=False,
-            )
         except Exception:
             pass
 
@@ -5040,6 +5125,7 @@ class SimpleChatLoop:
             active_tool_schemas(
                 self._ceiling(), self._tool_category, self._available_families, self._request
             )
+            + self._external_schemas
         )
 
     def _without_broken_tools(
@@ -5465,7 +5551,6 @@ class SimpleChatLoop:
                     self._ranges_sent.clear()
             if name in WRITING_TOOLS:
                 if result.ok:
-                    self._ledger_mutation(name, arguments, result)
                     # The world moved. A patch that could not match before may
                     # match now that this file has actually changed, so its
                     # remembered failures stop being true.
@@ -5492,7 +5577,10 @@ class SimpleChatLoop:
                 self._read_signatures[read_signature] = seen
                 if seen >= REPEATED_READS_BEFORE_WARNING:
                     outcome.repeated_read = read_signature
-            if result.ok and name in RUNNING_TOOLS:
+            if result.ok and name in WRITING_TOOLS and not _is_prose_file(arguments):
+                # The code changed, so what ran before it proves nothing now.
+                self._observed_runs.clear()
+            if result.ok and name in RUNNING_TOOLS and _exercises_something(name, arguments):
                 # What this session can VOUCH for. `contract_assert_pass` reads
                 # it, so an assertion cannot be signed off on a paragraph the
                 # model wrote about its own code.
@@ -5949,6 +6037,9 @@ class SimpleChatLoop:
             if hybrid is not None:
                 return hybrid
 
+        if name.startswith("mcp__"):
+            # Policy, approval and backups for these live in the registry.
+            return self.tools.execute(name, arguments)
         if name.startswith("memory_"):
             return self._memory_tool(name, arguments)
         if name in {"graph_search", "explain_symbol"}:
@@ -6065,14 +6156,14 @@ class SimpleChatLoop:
             self._note_partial_read(arguments, result)
             self._record_range_sent(arguments, result)
         if before is not None and result.ok:
-            erased = self._erased_a_definition(name, arguments, before)
+            erased = self._erased_a_definition(name, arguments, before, result)
             if erased is not None:
                 return erased
             return self._with_diff(arguments, before, result)
         return result
 
     def _erased_a_definition(
-        self, name: str, arguments: dict[str, Any], before: str
+        self, name: str, arguments: dict[str, Any], before: str, result: ToolResult
     ) -> ToolResult | None:
         """Put the file back if the edit removed the last of something.
 
@@ -6097,9 +6188,9 @@ class SimpleChatLoop:
         erased = _symbols_erased(before, after, target.suffix)
         if not erased:
             return None
-        try:
-            target.write_text(before, encoding="utf-8", newline="")
-        except OSError:
+        transaction_id = str((result.data or {}).get("transaction_id") or "")
+        restored = bool(transaction_id) and self.tools.undo_mutation(transaction_id)[0]
+        if not restored:
             # Could not undo it. Say so loudly rather than reporting a refusal
             # that did not happen - the file really is changed.
             return ToolResult(
@@ -6281,6 +6372,9 @@ class SimpleChatLoop:
         content = arguments.get("content")
         if not path or not isinstance(content, str) or not content:
             return ToolResult(False, "append_file needs a filepath and content.", {})
+        refused = self.tools.refuse_write("append to", path)
+        if refused is not None:
+            return refused
         try:
             target = self.tools.sandbox.validate(path)
         except Exception as exc:  # noqa: BLE001 - the sandbox owns this refusal
@@ -6294,12 +6388,23 @@ class SimpleChatLoop:
                 return ToolResult(False, f"Could not read {path}: {exc}", {"filepath": path})
         joiner = "" if (not before or before.endswith(chr(10))) else chr(10)
         healthy = existed and bool(before.strip()) and check_file(target).status != VERIFY_PROBLEM
-        try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(before + joiner + content, encoding="utf-8", newline="")
-        except OSError as exc:
-            return ToolResult(False, f"Could not write {path}: {exc}", {"filepath": path})
-        broke = self._append_broke_it(target, healthy)
+        written = self.tools.commit_text(
+            path,
+            before + joiner + content,
+            tool="append_file",
+            action="append to" if existed else "create",
+            preview=content,
+            broke=lambda written_file: self._append_broke_it(written_file, healthy),
+        )
+        data = written.data or {}
+        broke = str(data.get("would_break") or "")
+        if broke and not data.get("rolled_back"):
+            return ToolResult(
+                False,
+                f"{path} was broken by that append and could NOT be restored: {broke}. "
+                "Check the file before going further.",
+                data,
+            )
         if broke:
             # Put it back. Live 2026-08-20 on qwen2.5-coder:3b, the model was
             # shown a REPLACEMENT for `takeDamage` and appended it to the end of
@@ -6314,10 +6419,6 @@ class SimpleChatLoop:
             # and is rolled back. Silent when the file was ALREADY failing,
             # because a file being built in sections is failing by design and
             # refusing to grow it would break chunked writing entirely.
-            try:
-                target.write_text(before, encoding="utf-8", newline="")
-            except OSError:
-                pass
             return ToolResult(
                 False,
                 f"NOT APPENDED - {path} is back as it was.{chr(10) * 2}"
@@ -6328,13 +6429,15 @@ class SimpleChatLoop:
                 "section and wrong for a rewrite.",
                 {"filepath": path, "would_break": broke, "rolled_back": True},
             )
+        if not written.ok or data.get("dry_run"):
+            return written
         added = content.count(chr(10)) + 1
         total = (before + joiner + content).count(chr(10)) + 1
         return ToolResult(
             True,
             f"Appended {added} line(s) to {path}; it is now {total} lines."
             + ("" if existed else " (the file did not exist and was created)"),
-            {"filepath": path, "added_lines": added, "total_lines": total},
+            {**data, "filepath": path, "added_lines": added, "total_lines": total},
         )
 
     def _outline_instead_of_body(
@@ -6661,7 +6764,7 @@ class SimpleChatLoop:
         catalog = _skill_catalog(self.workspace)
         if not catalog.skills:
             return ToolResult(
-                False, "There are no skills installed in this workspace.", {"skills": []}
+                False, "No skills are available in this workspace.", {"skills": []}
             )
         if not wanted:
             return ToolResult(
@@ -6961,9 +7064,10 @@ class SimpleChatLoop:
             else:
                 return ToolResult(
                     False,
-                    f"{item.id} cannot be marked passed: nothing has been run and "
-                    "nothing has been written in this session, so there is nothing "
-                    "to back it. Reading the code is not checking it - a model "
+                    f"{item.id} cannot be marked passed: nothing that exercises the code "
+                    "has been run, and nothing has been written in this session, so "
+                    "there is nothing to back it. A command that only prints or lists "
+                    "something does not count. Reading the code is not checking it - a model "
                     "describing what it believes its own code does is the claim "
                     "this contract exists to stop." + chr(10) * 2
                     + "Run something that exercises it (run_tests, or run_command "
@@ -7230,6 +7334,9 @@ class SimpleChatLoop:
         # upstream by `_refuse_truncated_write`, so the truncation case cannot
         # reach this branch.
         deleting = not content.strip()
+        refused = self.tools.refuse_write("edit", path)
+        if refused is not None:
+            return refused
         try:
             target = self.tools.sandbox.validate(path)
         except Exception as exc:  # noqa: BLE001 - the sandbox owns this refusal
@@ -7348,10 +7455,15 @@ class SimpleChatLoop:
                 "again.",
                 {"filepath": path, "symbol": found.name, "would_break": broke},
             )
-        try:
-            target.write_text(body, encoding="utf-8", newline="")
-        except OSError as exc:
-            return ToolResult(False, f"Could not write {path}: {exc}", {"filepath": path})
+        written = self.tools.commit_text(
+            path,
+            body,
+            tool="replace_symbol",
+            action="edit",
+            preview=f"Delete {found.name}" if deleting else replacement,
+        )
+        if not written.ok or (written.data or {}).get("dry_run"):
+            return written
 
         note = " (re-indented to match the original)" if reindented else ""
         was = found.lines
@@ -7375,6 +7487,7 @@ class SimpleChatLoop:
                 "occurrence": matches.index(found) + 1,
                 "definition_count": len(matches),
                 "reindented": reindented,
+                "transaction_id": (written.data or {}).get("transaction_id", ""),
             },
         )
         return self._with_diff(arguments, original, result)
@@ -7528,12 +7641,27 @@ class SimpleChatLoop:
         pattern = str(arguments.get("pattern") or arguments.get("query") or "").strip()
         if not pattern:
             return ToolResult(False, "Pass a glob pattern, e.g. **/*.py.", {})
+        if ".." in Path(pattern).parts:
+            return ToolResult(
+                False,
+                f"{pattern!r} leaves the workspace. Search inside it, e.g. **/*.py.",
+                {"pattern": pattern},
+            )
+
+        def inside(path: Path) -> bool:
+            try:
+                self.tools.sandbox.validate(path)
+            except (SecurityError, OSError):
+                return False  # a link or junction that leaves the workspace
+            return True
+
         try:
             found = sorted(
                 path.relative_to(self.workspace).as_posix()
                 for path in self.workspace.glob(pattern)
                 if path.is_file()
                 and not any(part in _IGNORED_DIRS for part in path.parts)
+                and inside(path)
             )
         except (OSError, ValueError) as exc:
             return ToolResult(False, f"Bad pattern {pattern!r}: {exc}", {"pattern": pattern})
@@ -8332,19 +8460,22 @@ class SimpleChatLoop:
         except (ValueError, TypeError):  # pragma: no cover - defensive
             return
         for relative in data.get("checked") or []:
-            self._log_verdict(True, str(relative), "")
+            self._log_verdict("passed", str(relative), "")
+        for relative in data.get("balanced") or []:
+            # Clears an earlier failure of this file without claiming a pass.
+            self._log_verdict("inconclusive", str(relative), "only brackets were compared")
         for problem in data.get("problems") or []:
             # "path: detail" - the path is what the verdict is keyed on, and a
             # problem without one still has to fail the run, so it gets the
             # whole string as its key rather than being dropped.
             text = str(problem)
             relative = text.split(":", 1)[0].strip() if ":" in text else text
-            self._log_verdict(False, relative, text)
+            self._log_verdict("failed", relative, text)
 
-    def _log_verdict(self, passed: bool, relative: str, detail: str) -> None:
+    def _log_verdict(self, verdict: str, relative: str, detail: str) -> None:
         try:
             self.action_ledger.log_event(
-                "verification_passed" if passed else "verification_failed",
+                f"verification_{verdict}",
                 verifier_id=f"syntax:{relative.lower()}",
                 path=relative,
                 detail=detail,
@@ -8375,6 +8506,7 @@ class SimpleChatLoop:
         checked: list[str] = []
         skipped: list[str] = []
         unfinished: list[str] = []
+        balanced: list[str] = []
         for relative in dict.fromkeys(written):
             path = (self.workspace / relative).resolve()
             if not path.is_file():
@@ -8416,6 +8548,10 @@ class SimpleChatLoop:
             elif verdict.status == VERIFY_SKIPPED:
                 skipped.append(f"{relative} ({verdict.detail})")
                 self._unfinished.pop(relative, None)
+            elif verdict.checker == "brackets":
+                # Matching brackets is not a parse: `const x: = 1;` has them.
+                balanced.append(relative)
+                self._unfinished.pop(relative, None)
             else:
                 checked.append(relative)
                 self._unfinished.pop(relative, None)
@@ -8424,24 +8560,31 @@ class SimpleChatLoop:
             return json.dumps(
                 {"ok": False, "message": "Problems in the files just written.",
                  "data": {"problems": problems, "checked": checked,
-                          "skipped": skipped, "unfinished": unfinished}},
+                          "skipped": skipped, "unfinished": unfinished,
+                          "balanced": balanced}},
                 ensure_ascii=True,
             )
-        if not checked and not skipped and not unfinished:
+        if not checked and not skipped and not unfinished and not balanced:
             return ""
         parts: list[str] = []
         if checked:
             parts.append(f"Checked {', '.join(checked)}: no syntax errors.")
+        if balanced:
+            parts.append(
+                f"Brackets match in {', '.join(balanced)}, but nothing here can parse "
+                "that file type, so other syntax errors would not be seen. Run the "
+                "project's own build or type check."
+            )
         if unfinished:
             parts.append("Still being built: " + "; ".join(unfinished) + ".")
         if skipped:
             parts.append(f"NOT checked: {', '.join(skipped)}.")
-        if not checked and not unfinished:
+        if not checked and not unfinished and not balanced:
             parts.insert(0, "Nothing was syntax-checked.")
         return json.dumps(
             {"ok": True, "message": " ".join(parts),
              "data": {"checked": checked, "skipped": skipped,
-                      "unfinished": unfinished}},
+                      "unfinished": unfinished, "balanced": balanced}},
             ensure_ascii=True,
         )
 
@@ -8515,7 +8658,7 @@ class SimpleChatLoop:
                 continue
             if self._still_being_built(path):
                 self._log_verdict(
-                    False,
+                    "failed",
                     relative,
                     f"{relative}: {detail} - and the turn ended with it still open",
                 )
@@ -8751,6 +8894,7 @@ class SimpleChatLoop:
                 approved = bool(original(request))
                 return approved
             finally:
+                self._denied_this_turn += not approved
                 self._publish(
                     "approval",
                     f"approval {'granted' if approved else 'denied'}: {action}",
@@ -8765,6 +8909,24 @@ class SimpleChatLoop:
             self.tools.approval_func = watched
         except Exception:
             pass
+        # Writes and commands each ask through a manager that kept its own
+        # reference. Only counted here: they are also asked about every write
+        # that is approved automatically, and announcing those would be noise.
+        writes = getattr(self.tools, "approval_manager", None)
+        commands = getattr(
+            getattr(self.tools, "command_runner", None), "approval_manager", None
+        )
+        for manager in {id(item): item for item in (writes, commands)}.values():
+            if callable(getattr(manager, "approval_func", None)):
+                manager.approval_func = self._counting_denials(manager.approval_func)
+
+    def _counting_denials(self, ask: Callable[[Any], bool]) -> Callable[[Any], bool]:
+        def counted(request: Any) -> bool:
+            approved = bool(ask(request))
+            self._denied_this_turn += not approved
+            return approved
+
+        return counted
 
     def _meter_fields(self) -> dict[str, Any]:
         """The live numbers, best-effort. Never the reason a tick is lost."""
@@ -8888,6 +9050,7 @@ def _turn_verdict(
     stopped: bool,
     failures: int = 0,
     truncated: bool = False,
+    denied: int = 0,
     contract: str = "",
     corrections: int = 0,
     elisions: int = 0,
@@ -8916,6 +9079,8 @@ def _turn_verdict(
         parts.append("no files changed")
     if failures:
         parts.append(f"{failures} tool call{'s' if failures != 1 else ''} failed")
+    if denied:
+        parts.append(f"{denied} step{'s' if denied != 1 else ''} not allowed")
     if truncated:
         parts.append("answer cut off")
     # Three things the harness knew and never said. A turn was reported as
@@ -8959,7 +9124,7 @@ def _read_argument_summary(arguments: dict[str, Any]) -> str:
 
 
 @lru_cache(maxsize=8)
-def _skill_catalog(workspace: Path) -> Any:
+def _discovered_skills(workspace: Path) -> Any:
     """The skill catalogue for *workspace*, discovered once per run.
 
     Cached because discovery walks three directories and the answer cannot
@@ -8974,6 +9139,18 @@ def _skill_catalog(workspace: Path) -> Any:
         from shamsu.skills.types import SkillCatalog
 
         return SkillCatalog()
+
+
+def _skill_catalog(workspace: Path) -> Any:
+    """The skills this run may use: none unless `SHAMSU_SKILLS` is on.
+
+    Every route to a skill - the prompt's index, the automatic match and
+    `use_skill` - starts here, so the switch turns all of them off together.
+    """
+    from shamsu.skills.loader import skills_mode_from_env
+    from shamsu.skills.types import SkillCatalog
+
+    return _discovered_skills(workspace) if skills_mode_from_env() == "on" else SkillCatalog()
 
 
 #: What a file extension says about which skills could ever apply here. Only
@@ -9466,8 +9643,6 @@ def _digest(previous: str, evicted: list[Any], ceiling: int | None = None) -> st
     # THIS session's window. Budgeted against the install-wide maximum, the
     # digest kept spending 32k-sized room inside an 8k window.
     return _bounded_summary(lines, summary_budget(ceiling or max_ctx()))
-
-
 
 
 def _extended_the_file(result: ToolResult) -> bool:
@@ -10508,6 +10683,5 @@ __all__ = [
     "names_a_workspace_file",
     "normalize_arguments",
     "render_workspace_files",
-    "simple_mode_enabled",
     "workspace_files",
 ]

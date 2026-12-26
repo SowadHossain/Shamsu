@@ -23,11 +23,6 @@ PLAN_NO_STEPS_MARKER = (
 )
 
 
-def plan_has_no_steps(markdown: str) -> bool:
-    """True when the planner produced nothing and the file says so."""
-    return PLAN_NO_STEPS_MARKER in (markdown or "")
-
-
 def plans_dir(workspace: Path) -> Path:
     directory = Sandbox(workspace).validate(Path(".shamsu") / PLANS_DIRNAME)
     directory.mkdir(parents=True, exist_ok=True)
@@ -47,14 +42,6 @@ def write_plan(workspace: Path, plan_id: str, markdown: str) -> Path:
     path = plan_path(workspace, plan_id)
     path.write_text(markdown, encoding="utf-8")
     return path
-
-
-def read_plan(workspace: Path, plan_id: str) -> str:
-    return plan_path(workspace, plan_id).read_text(encoding="utf-8")
-
-
-def list_plan_ids(workspace: Path) -> list[str]:
-    return sorted(p.stem for p in plans_dir(workspace).glob("*.md"))
 
 
 def parse_plan_steps(markdown: str) -> list[str]:

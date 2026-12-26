@@ -83,6 +83,7 @@ def _loop(ceiling: int) -> SimpleChatLoop:
     loop.model_name = "qwen3:8b"
     loop._tool_category = ""
     loop._available_families = None
+    loop._external_schemas = []
     loop._request = "fix the bullet direction in game.js"
     loop._ceiling = lambda: ceiling
     loop._read_withdrawn = set()

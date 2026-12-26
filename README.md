@@ -12,6 +12,16 @@ files, and session state run independently of the interactive CLI. See
 [standalone deployment](DEPLOYMENT.md) for setup, host project mounts, GPU support,
 and the native `python -m shamsu.webui` entry point.
 
+Next to the chat, the page has a side panel for the open project: what changed
+(with undo per file, and commit when the project uses Git), its files, a
+terminal, and a preview of the running app. Preview needs a browser on the
+computer where the app runs, so it does not reach apps started inside Docker.
+
+The sidebar also opens Models (which ones fit your graphics card, and downloading
+them), Compare (one question to two models, names hidden until you pick), and
+Memory (what Shamsu remembers about a project). Ctrl+K searches chats, files and
+commands.
+
 See [context and project memory](MEMORY_CONTEXT.md) for prompt budgeting,
 shared SQLite memory, automatic migration, and supported note editing.
 

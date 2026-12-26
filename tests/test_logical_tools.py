@@ -126,26 +126,11 @@ def test_complete_phase_exposes_no_logical_tools(tmp_path: Path):
 
 def _allowlists_shipped_in_product() -> dict[str, set[str]]:
     """Every tool allowlist a real orchestrated step can be given."""
-    from shamsu.plans.contracts import TaskContract
     from shamsu.prd.execution import _BASE_ALLOWED_TOOLS, _SKILL_TOOL_HINTS
 
     lists: dict[str, set[str]] = {"prd_base": set(_BASE_ALLOWED_TOOLS)}
     for skill, hints in _SKILL_TOOL_HINTS.items():
         lists[f"prd_skill:{skill}"] = set(_BASE_ALLOWED_TOOLS) | set(hints)
-    plan = TaskContract(task_id="t-001", run_id="r-001", objective="ship it").to_runtime_plan(
-        runtime_task_id="task-1", runtime_run_id="run-1", plan_id="plan-1"
-    )
-    lists["task_contract"] = set(plan.steps[0].allowed_tools)
-    # The PRD file-pass turns narrow the preflight list to these names before
-    # handing it to a turn (cli/repl.py), so they are a shipped allowlist too.
-    lists["prd_file_pass"] = {
-        "read_file",
-        "file_info",
-        "write_file",
-        "edit_file",
-        "append_file",
-        "run_command",
-    }
     return lists
 
 
@@ -200,19 +185,3 @@ def test_one_git_read_does_not_widen_into_every_git_read(tmp_path: Path):
 
     assert expanded == {"git_status", "git.inspect"}
     assert "git_log" not in expanded
-
-
-def test_name_level_alias_map_agrees_with_the_argument_level_one(tmp_path: Path):
-    """logical_target() must not drift from LogicalToolLayer.alias()."""
-    from shamsu.runtime.phase_contracts import (
-        FILE_MUTATION_TOOLS,
-        GIT_MUTATION_TOOLS,
-        READ_TOOLS,
-    )
-    from shamsu.tools.logical import logical_target
-
-    registry = _registry(tmp_path)
-    for name in sorted(READ_TOOLS | FILE_MUTATION_TOOLS | GIT_MUTATION_TOOLS):
-        alias = registry._logical_tools.alias(name, {})
-        expected = alias[0] if alias else ""
-        assert logical_target(name) == expected, f"{name} disagrees"

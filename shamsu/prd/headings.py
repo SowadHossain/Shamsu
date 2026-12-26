@@ -22,7 +22,6 @@ the parsed sections so the existing deterministic extractors run unchanged.
 """
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass, field, replace
 from typing import Iterable, Mapping
@@ -116,72 +115,6 @@ CANONICAL_TERMS: tuple[str, ...] = (
     "non goals",
 )
 
-# The coarse roles offered to the model, and the canonical heading each one
-# rewrites to. Deliberately smaller than CANONICAL_TERMS - a 7B picks reliably
-# from twenty obvious buckets and badly from seventy near-synonyms.
-MODEL_ROLES: dict[str, str] = {
-    "features": "features",
-    "entities": "data model",
-    "roles": "users and roles",
-    "screens": "screens",
-    "workflows": "core workflows",
-    "journeys": "main user journey",
-    "authentication": "authentication",
-    "authorization": "permissions and authorization",
-    "persistence": "database requirements",
-    "validation": "data validation rules",
-    "errors": "error handling",
-    "security": "security requirements",
-    "nonfunctional": "non functional requirements",
-    "constraints": "constraints",
-    "tests": "testing requirements",
-    "acceptance": "acceptance criteria",
-    "out_of_scope": "out of scope",
-    "summary": "product summary",
-    "users": "target users",
-    "none": "",
-}
-
-_ROLE_GUIDE = """\
-features        - a capability the product must provide (e.g. "Member Management")
-entities        - data records/tables the system stores
-roles           - the kinds of user and what each may do
-screens         - pages or views in the interface
-workflows       - ordered steps through a task
-journeys        - end-to-end narrative of a user's path
-authentication  - login, logout, sessions, passwords
-authorization   - permissions, access control, who may do what
-persistence     - database/storage requirements
-validation      - rules input must satisfy
-errors          - error handling and failure states
-security        - security requirements
-nonfunctional   - performance, accessibility, reliability, scale
-constraints     - limits and technical restrictions
-tests           - testing requirements
-acceptance      - acceptance criteria / definition of done
-out_of_scope    - explicitly excluded from this release
-summary         - product summary or overview
-users           - the target audience
-none            - front matter, metrics, changelog: nothing to build from"""
-
-HEADING_ROLE_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "mappings": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "heading": {"type": "string"},
-                    "role": {"type": "string", "enum": sorted(MODEL_ROLES)},
-                },
-                "required": ["heading", "role"],
-            },
-        }
-    },
-    "required": ["mappings"],
-}
-
 # A canonical term must explain at least this share of the heading's content
 # words. Without a floor, the single word "features" would claim
 # "Detailed Notes On Feature Flag Rollout Sequencing".
@@ -228,11 +161,6 @@ _EXACT_ONLY_TERMS = frozenset(
     }
 )
 
-# Headings are sent to the model in batches; a 7B degrades on long lists.
-_MODEL_BATCH_SIZE = 12
-_MAX_MODEL_HEADINGS = 60
-
-
 @dataclass
 class HeadingResolution:
     """Aliases from a PRD's own heading text to canonical extractor terms."""
@@ -265,14 +193,6 @@ def _singular(token: str) -> str:
     if len(token) > 3 and token.endswith("s") and not token.endswith("ss"):
         return token[:-1]
     return token
-
-
-def _heading_depth(heading: str) -> int:
-    """Nesting depth implied by a heading's own numbering ("4.11 ..." -> 2)."""
-    match = _HEADING_NUMBER_RE.match(heading.strip())
-    if not match:
-        return 1
-    return match.group(0).strip().rstrip(".").count(".") + 1
 
 
 def _content_tokens(normalized: str) -> frozenset[str]:
@@ -435,137 +355,6 @@ def apply_heading_aliases(
         source_refs.setdefault(target, []).extend(refs)
 
     return replace(parsed, sections=sections, source_refs=source_refs)
-
-
-def _section_preview(lines: list[str], limit: int = 3) -> str:
-    preview: list[str] = []
-    for line in lines:
-        cleaned = line.strip().lstrip("-*+• ").strip()
-        if cleaned:
-            preview.append(cleaned[:110])
-        if len(preview) >= limit:
-            break
-    return " | ".join(preview)
-
-
-def _model_prompt(items: list[tuple[str, list[str]]]) -> str:
-    listing: list[str] = []
-    for heading, lines in items:
-        preview = _section_preview(lines)
-        entry = f'- "{heading}"'
-        if preview:
-            entry += f"\n  contains: {preview}"
-        listing.append(entry)
-    return (
-        "Classify each PRD section heading into exactly one role.\n\n"
-        "Roles:\n"
-        f"{_ROLE_GUIDE}\n\n"
-        "Sections:\n"
-        + "\n".join(listing)
-        + "\n\nReturn JSON only, one mapping per heading, echoing each heading "
-        "exactly as written above."
-    )
-
-
-async def resolve_headings_with_model(
-    parsed: ParsedPRD,
-    unresolved: Iterable[str],
-    manager=None,
-) -> dict[str, str]:
-    """Ask the thinking model which canonical role each unplaced heading fills.
-
-    Returns aliases for the headings the model could place. Any failure - no
-    Ollama, bad JSON, an unknown role - yields no alias for that heading rather
-    than an error, leaving behaviour exactly as it was before this layer.
-    """
-    from shamsu.llm.manager import LLMManager
-    from shamsu.runtime.models import model_for_role
-
-    scored = [
-        (_heading_depth(heading), order, heading, parsed.sections.get(heading) or [])
-        for order, heading in enumerate(unresolved)
-        if (parsed.sections.get(heading) or [])
-    ]
-    # A long PRD has more headings than is worth a model call, and its
-    # subsections ("4.11 Library Member") carry far less plan signal than its
-    # top-level sections ("12. Circulation Management"). Spend the budget on
-    # the shallowest headings first.
-    scored.sort(key=lambda item: (item[0], item[1]))
-    candidates = [(heading, lines) for _, _, heading, lines in scored][
-        :_MAX_MODEL_HEADINGS
-    ]
-    if not candidates:
-        return {}
-
-    manager = manager or LLMManager()
-    # Unmapped role -> the tier's thinking anchor. Placing a section is a
-    # judgement about meaning, which is what the reasoning model is for.
-    model = model_for_role("prd_headings")
-    aliases: dict[str, str] = {}
-
-    for start in range(0, len(candidates), _MODEL_BATCH_SIZE):
-        batch = candidates[start : start + _MODEL_BATCH_SIZE]
-        try:
-            raw = await manager._generate(
-                model,
-                "You classify PRD section headings. Output JSON only.",
-                _model_prompt(batch),
-                temperature=0.0,
-                json_schema=HEADING_ROLE_SCHEMA,
-                _role="prd_headings",
-            )
-        except Exception:
-            continue
-        aliases.update(_parse_model_mappings(raw, [heading for heading, _ in batch]))
-
-    return _demote_implausible_entities(parsed, aliases)
-
-
-def _demote_implausible_entities(
-    parsed: ParsedPRD, aliases: dict[str, str]
-) -> dict[str, str]:
-    """Re-label "entities" guesses whose section holds no field definitions.
-
-    A section the model reads as a data model but that contains prose bullets
-    ("Main responsibilities") would otherwise be parsed into Django fields.
-    Such a section is almost always describing a capability, so it becomes a
-    feature rather than being discarded.
-    """
-    from shamsu.prd.extractor import _looks_like_field_section
-
-    entity_target = MODEL_ROLES["entities"]
-    adjusted: dict[str, str] = {}
-    for heading, target in aliases.items():
-        lines = parsed.sections.get(heading) or []
-        if target == entity_target and not _looks_like_field_section(lines):
-            adjusted[heading] = MODEL_ROLES["features"]
-            continue
-        adjusted[heading] = target
-    return adjusted
-
-
-def _parse_model_mappings(raw: str, batch: list[str]) -> dict[str, str]:
-    try:
-        data = json.loads(raw)
-    except (TypeError, ValueError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
-
-    lookup = {normalize_heading(heading): heading for heading in batch}
-    aliases: dict[str, str] = {}
-    for item in data.get("mappings") or []:
-        if not isinstance(item, dict):
-            continue
-        heading = str(item.get("heading") or "")
-        role = str(item.get("role") or "").strip().lower()
-        target = MODEL_ROLES.get(role)
-        if not target:
-            continue
-        original = lookup.get(normalize_heading(heading))
-        if original:
-            aliases[original] = target
-    return aliases
 
 
 def resolve_parsed_headings(parsed: ParsedPRD) -> tuple[ParsedPRD, HeadingResolution]:

@@ -939,8 +939,8 @@ def test_the_final_output_is_never_behind_a_link(tmp_path: Path):
 
 
 def test_a_self_executed_write_reaches_changed_files(tmp_path: Path):
-    """`replace_symbol` and `append_file` are run by the loop itself rather than
-    the registry, so nothing journalled the file they changed. Live 2026-08-21:
+    """`replace_symbol` and `append_file` used to be written by the loop itself
+    rather than the registry, so nothing journalled the file they changed. Live 2026-08-21:
     calc.py was correctly fixed and the run closed `failed` with
     `changed_files: []`, which also blinded `evidence_outcome`."""
     import asyncio
@@ -987,7 +987,9 @@ def test_a_self_executed_write_reaches_changed_files(tmp_path: Path):
                 _text("Guarded."),
             ]
         ),
-        tools=AgentToolRegistry(tmp_path, approval_func=lambda _r: True),
+        tools=AgentToolRegistry(
+            tmp_path, approval_func=lambda _r: True, action_ledger=ledger
+        ),
         state=ChatState(simple_system_prompt(tmp_path), hydrate=False),
         model_name="qwen3:8b",
         action_ledger=ledger,

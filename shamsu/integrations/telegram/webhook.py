@@ -27,6 +27,7 @@ TUNNEL_TIMEOUT_ENV_VAR = "SHAMSU_TELEGRAM_WEBHOOK_TUNNEL_TIMEOUT_SECONDS"
 TUNNEL_READY_TIMEOUT_ENV_VAR = "SHAMSU_TELEGRAM_WEBHOOK_READY_TIMEOUT_SECONDS"
 TRYCLOUDFLARE_URL = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
 MAX_UPDATE_BYTES = 2_000_000
+BODY_TIMEOUT_SECONDS = 15.0
 
 
 class TelegramWebhookError(RuntimeError):
@@ -159,6 +160,9 @@ class TelegramWebhookServer:
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
+            # A caller that promises a body and never sends it gives up its thread.
+            timeout = BODY_TIMEOUT_SECONDS
+
             def do_GET(self) -> None:
                 if self.path == "/healthz":
                     self._reply(HTTPStatus.OK, b"ok")
@@ -167,12 +171,12 @@ class TelegramWebhookServer:
 
             def do_POST(self) -> None:
                 if self.path != owner.path:
-                    self._reply(HTTPStatus.NOT_FOUND, b"not found")
+                    self._reject(HTTPStatus.NOT_FOUND, b"not found")
                     return
                 if owner.secret_token:
                     header = self.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
                     if header != owner.secret_token:
-                        self._reply(HTTPStatus.FORBIDDEN, b"forbidden")
+                        self._reject(HTTPStatus.FORBIDDEN, b"forbidden")
                         return
                 length = _content_length(self.headers.get("Content-Length", ""))
                 if length < 0 or length > MAX_UPDATE_BYTES:
@@ -203,6 +207,14 @@ class TelegramWebhookServer:
 
             def log_message(self, format: str, *args: Any) -> None:
                 return None
+
+            def _reject(self, status: HTTPStatus, body: bytes) -> None:
+                # Closing with the body unread makes Windows reset the
+                # connection, and the caller loses the reply that says why.
+                length = _content_length(self.headers.get("Content-Length", ""))
+                if 0 < length <= MAX_UPDATE_BYTES:
+                    self.rfile.read(length)
+                self._reply(status, body)
 
             def _reply(self, status: HTTPStatus, body: bytes) -> None:
                 self.send_response(int(status))

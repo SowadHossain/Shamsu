@@ -15,7 +15,6 @@ from rich.console import Console
 from shamsu.action_ledger.context import clear_current_run, set_current_run
 from shamsu.action_ledger.ledger import ActionLedger, start_run
 from shamsu.action_ledger import store
-from shamsu.agents.chat_loop import AgentChatLoop, AgentLoopResult
 from shamsu.diagnostics.digest import DiagnosticDigest
 from shamsu.diagnostics.types import DiagnosticRecord
 from shamsu.llm.manager import LLMManager
@@ -24,90 +23,13 @@ from shamsu.tools.agent_tools import AgentToolRegistry
 from shamsu.tools.executor import CommandRunner
 from shamsu.tools.browser import BrowserTool
 from shamsu.tools.web import WebTool
-from shamsu.types import ContextPack, LLMResponse
+from shamsu.types import ContextPack
 
 PASS_CMD = f'"{sys.executable}" -c "print(1)"'
 
 
 def _events(ledger: ActionLedger) -> list[dict]:
     return [json.loads(line) for line in ledger.events_path.read_text(encoding="utf-8").splitlines()]
-
-
-class FakeOllamaClient:
-    """Minimal stand-in for ollama.AsyncClient: returns one tool call, then a
-    plain-text final answer, matching AgentChatLoop's ReAct loop shape."""
-
-    def __init__(self) -> None:
-        self._responses = [
-            {
-                "message": {
-                    "content": "",
-                    "tool_calls": [
-                        {"id": "call_1", "function": {"name": "list_files", "arguments": {"path": "."}}}
-                    ],
-                }
-            },
-            {"message": {"content": "Done listing files.", "tool_calls": []}},
-        ]
-
-    async def chat(self, model, messages, tools, stream, options):
-        return self._responses.pop(0)
-
-
-class FakePlannerLLM:
-    """Stands in for AgentChatLoop's `llm` (the planner call) so this test
-    never hits a real local model - `client`/`FakeOllamaClient` above remains
-    the stand-in for the separate tool-calling client."""
-
-    def __init__(self) -> None:
-        self.calls: list[str] = []
-
-    async def run_specialist(self, specialist: str, pack: ContextPack) -> LLMResponse:
-        self.calls.append(specialist)
-        return LLMResponse(raw="List the current directory contents.", model_used="fake")
-
-
-@pytest.mark.asyncio
-async def test_agent_chat_loop_logs_tool_calls_into_action_ledger(tmp_path: Path, monkeypatch):
-    monkeypatch.setenv("SHAMSU_LOG_LEVEL", "verbose")
-    ledger = start_run(tmp_path, "list the files here")
-    tools = AgentToolRegistry(tmp_path, action_ledger=ledger)
-    llm = FakePlannerLLM()
-    loop = AgentChatLoop(
-        tmp_path,
-        client=FakeOllamaClient(),
-        tools=tools,
-        action_ledger=ledger,
-        llm=llm,
-    )
-
-    result = await loop.run("list the files here")
-
-    assert result.final == "Done listing files."
-    assert llm.calls == ["planner"]
-    types = [event["type"] for event in _events(ledger)]
-    assert "tool_called" in types
-    assert "tool_finished" in types
-    tool_calls = store.load_tool_calls(tmp_path, ledger.run_id)
-    assert tool_calls[0]["tool"] == "list_files"
-    assert tool_calls[1]["ok"] is True
-    model_calls = store.load_model_calls(tmp_path, ledger.run_id)
-    assert [item["role"] for item in model_calls] == [
-        "agent-executor",
-        "agent-executor",
-        "agent-executor",
-        "agent-executor",
-    ]
-    assert [item["phase"] for item in model_calls] == [
-        "started",
-        "finished",
-        "started",
-        "finished",
-    ]
-    contexts = store.load_context_records(tmp_path, ledger.run_id)
-    assert len(contexts) == 2
-    assert all(item["specialist"] == "agent-executor" for item in contexts)
-    assert all(item["model_call_id"] for item in contexts)
 
 
 def test_command_runner_writes_command_events_to_action_ledger(tmp_path: Path):
@@ -234,13 +156,21 @@ def test_failed_run_gets_run_failed_event(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_handle_request_records_answer_before_lifecycle_finalization(tmp_path: Path):
-    """cli/repl.py::_handle_request's own workspace-location shortcut (reached
-    for phrasings AgentOrchestrator's earlier gate doesn't catch, e.g. "where
-    am i") must close the run with the actual text shown to the user, not an
-    empty fallback."""
+async def test_handle_request_records_answer_before_lifecycle_finalization(
+    tmp_path: Path, monkeypatch
+):
+    """A finished request must close the run with the actual text shown to the
+    user, not an empty fallback."""
     from shamsu.cli.repl import _finish_current_run, _handle_request
 
+    class AnsweringClient:
+        async def chat(self, **kwargs):
+            return {"message": {"content": "You are in the demo folder.", "tool_calls": []}}
+
+    monkeypatch.setattr(
+        "shamsu.agents.chat_loop._default_ollama_client",
+        lambda *args, **kwargs: AnsweringClient(),
+    )
     ledger = start_run(tmp_path, "where am i")
     set_current_run(ledger)
     console = Console(file=StringIO(), force_terminal=False, width=120)
@@ -255,10 +185,9 @@ async def test_handle_request_records_answer_before_lifecycle_finalization(tmp_p
     manifest = store.load_manifest(tmp_path, ledger.run_id)
     assert manifest["status"] == "success"
     summary = store.load_summary(tmp_path, ledger.run_id)
-    assert str(tmp_path) in summary["final_output_preview"]
+    assert "You are in the demo folder." in summary["final_output_preview"]
     types = [event["type"] for event in _events(ledger)]
     assert "final_response_written" in types
-    assert store.load_decisions(tmp_path, ledger.run_id)[0]["decision"] == "dispatch_request"
 
 
 @pytest.mark.asyncio
@@ -384,112 +313,6 @@ def test_raw_model_reasoning_is_not_persisted_without_debug_opt_in(tmp_path: Pat
     assert event["payload"]["reasoning_available"] is True
     assert event["payload"]["thinking_chars"] > 0
     assert "thinking" not in event["payload"]
-
-
-# -- file.write route: a chat-shaped answer must not report success ----------
-
-
-@pytest.mark.asyncio
-async def test_file_write_route_without_a_tool_call_is_not_reported_success(
-    tmp_path: Path, monkeypatch
-):
-    """Live repro: "add a DELETE endpoint ..." landed on the file.write route,
-    the model answered with a markdown code fence instead of calling
-    edit_file/write_file, and the run still finished as "success" with zero
-    tool calls and zero changed files - nothing caught a mutation route that
-    made no mutation."""
-    from shamsu.cli import repl as repl_module
-
-    async def fake_agent_chat(*args, **kwargs):
-        return AgentLoopResult(final="```python\ndef delete_task(id):\n    ...\n```")
-
-    monkeypatch.setattr(repl_module, "_run_agent_chat", fake_agent_chat)
-
-    ledger = start_run(tmp_path, "create a new function in app.py")
-    set_current_run(ledger)
-    console = Console(file=StringIO(), force_terminal=False, width=120)
-    web_tool = WebTool(approval_func=lambda _request: False)
-    browser_tool = BrowserTool(tmp_path, approval_func=lambda _request: False)
-    try:
-        await repl_module._handle_request(
-            "create a new function in app.py", tmp_path, console, web_tool, browser_tool
-        )
-        repl_module._finish_current_run(tmp_path, ledger)
-    finally:
-        clear_current_run()
-
-    manifest = store.load_manifest(tmp_path, ledger.run_id)
-    assert manifest["status"] != "success"
-    types = [event["type"] for event in _events(ledger)]
-    assert "mutation_required_but_missing" in types
-
-
-@pytest.mark.asyncio
-async def test_file_write_route_with_a_real_change_still_succeeds(tmp_path: Path, monkeypatch):
-    """Regression guard for the fix above: a file.write turn that genuinely
-    changed a file must still report success."""
-    from shamsu.cli import repl as repl_module
-
-    async def fake_agent_chat(*args, **kwargs):
-        return AgentLoopResult(final="Added the function.", changed_files=("app.py",))
-
-    monkeypatch.setattr(repl_module, "_run_agent_chat", fake_agent_chat)
-
-    ledger = start_run(tmp_path, "create a new function in app.py")
-    set_current_run(ledger)
-    console = Console(file=StringIO(), force_terminal=False, width=120)
-    web_tool = WebTool(approval_func=lambda _request: False)
-    browser_tool = BrowserTool(tmp_path, approval_func=lambda _request: False)
-    try:
-        await repl_module._handle_request(
-            "create a new function in app.py", tmp_path, console, web_tool, browser_tool
-        )
-        repl_module._finish_current_run(tmp_path, ledger)
-    finally:
-        clear_current_run()
-
-    manifest = store.load_manifest(tmp_path, ledger.run_id)
-    assert manifest["status"] == "success"
-    types = [event["type"] for event in _events(ledger)]
-    assert "mutation_required_but_missing" not in types
-
-
-@pytest.mark.asyncio
-async def test_file_write_route_asks_before_unspecified_auth_approach(
-    tmp_path: Path, monkeypatch
-):
-    from shamsu.cli import repl as repl_module
-    from shamsu.session.manager import SessionManager
-
-    async def agent_chat_must_not_run(*args, **kwargs):
-        raise AssertionError("the executor must not run before the user chooses an auth approach")
-
-    monkeypatch.setattr(repl_module, "_run_agent_chat", agent_chat_must_not_run)
-
-    logger = SessionManager(tmp_path).create_session("Auth choice")
-    ledger = start_run(tmp_path, "Add authentication to app.py.")
-    set_current_run(ledger)
-    console = Console(file=StringIO(), force_terminal=False, width=120, record=True)
-    web_tool = WebTool(approval_func=lambda _request: False)
-    browser_tool = BrowserTool(tmp_path, approval_func=lambda _request: False)
-    try:
-        await repl_module._handle_request(
-            "Add authentication to app.py.",
-            tmp_path,
-            console,
-            web_tool,
-            browser_tool,
-            session_logger=logger,
-        )
-    finally:
-        clear_current_run()
-
-    pending = logger.get_pending_question()
-    assert pending["question"] == "Which authentication approach should I implement?"
-    assert pending["source"] == "direct_file_upfront"
-    assert "Server sessions" in console.export_text()
-    assert "run_needs_input" in [event["type"] for event in _events(ledger)]
-    assert "Which authentication approach" in ledger.summary_log_path.read_text(encoding="utf-8")
 
 
 # -- a recovered patch retry must not fail the whole run ----------------------

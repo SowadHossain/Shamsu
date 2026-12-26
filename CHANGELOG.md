@@ -4,6 +4,22 @@ All notable SHAMSU release changes are documented here.
 
 ## Unreleased
 
+### Fixed - fresh installs, and commands without a model server (2026-12-26)
+
+A fresh install picked up `tokenizers` 1.0, which removed the call used to count
+text, and every turn failed. It is held below 1.0. `/django fix-tests` and `/web`
+no longer close the terminal when Ollama is not running. On Mac and Linux, a
+background server that has stopped is no longer listed as running.
+The web page no longer loads with dead buttons when the computer is busy.
+
+### Removed - the old routing mode (2026-12-26)
+
+`SHAMSU_LEGACY_ROUTING=1` no longer does anything. The router, planner,
+orchestrator and tool loop behind it are gone, with 36 settings only they read
+(such as `SHAMSU_CHAT_PLANNER`, `SHAMSU_CHAT_ROLE`, `SHAMSU_AUTO_REPAIR`,
+`SHAMSU_ASK_UPFRONT`, `SHAMSU_VERIFY_GATE`). Everyday use does not change: the
+terminal, web page and Telegram already used the other loop.
+
 ### Added - check_page can use a page, not only load one (2026-08-31)
 
 Loading a page and playing one give different answers, and the harness could

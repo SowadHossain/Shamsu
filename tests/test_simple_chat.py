@@ -25,7 +25,6 @@ from shamsu.agents.simple_chat import (
     make_approval_func,
     normalize_arguments,
     workspace_files,
-    simple_mode_enabled,
 )
 from shamsu.agents.simple_prompt import build_instruction, simple_system_prompt
 from shamsu.tools.agent_tools import AgentToolRegistry
@@ -63,8 +62,6 @@ def _tool(name: str, **arguments) -> dict:
             "tool_calls": [{"function": {"name": name, "arguments": arguments}}],
         }
     }
-
-
 
 
 def _named_tool(tool: str, arguments: dict) -> dict:
@@ -532,7 +529,11 @@ def test_the_system_prompt_is_small_and_carries_no_prohibitions(tmp_path):
 
     prompt = simple_system_prompt(tmp_path)
 
-    assert count_tokens(prompt) < 640
+    # Without the folder's own name: macOS temporary folders are long enough to
+    # decide the result.
+    folder = tmp_path.resolve().as_posix()
+    assert folder in prompt
+    assert count_tokens(prompt.replace(folder, "/home/me/project")) < 640
     assert not re.search(r"(?im)^\s*[-*]\s", prompt), "no bullet wall"
     lowered = prompt.lower()
     assert "do not" not in lowered
@@ -548,30 +549,7 @@ def test_build_seeds_one_instruction_rather_than_a_second_orchestrator():
     assert "continue" in text.lower()
 
 
-def test_simple_mode_is_the_default_and_legacy_is_opt_in(monkeypatch):
-    monkeypatch.delenv("SHAMSU_LEGACY_ROUTING", raising=False)
-    assert simple_mode_enabled()
-
-    monkeypatch.setenv("SHAMSU_LEGACY_ROUTING", "1")
-    assert not simple_mode_enabled()
-
-
 # --- REPL wiring --------------------------------------------------------
-
-
-def test_simple_mode_short_circuits_the_router(monkeypatch):
-    """Nothing above the simple loop may run: no orchestrator, no PRD-plan
-    sniffing, no 27-branch route table."""
-    import inspect
-
-    import shamsu.cli.repl as repl
-
-    source = inspect.getsource(repl._handle_request)
-    head = source.split("AgentOrchestrator")[0]
-
-    assert "_legacy_routing_enabled" in head
-    assert "_run_simple_chat" in head
-    assert head.index("_run_simple_chat") < head.index("agent_result") if "agent_result" in head else True
 
 
 def test_build_seeds_the_instruction_only_for_a_real_file(tmp_path):
@@ -2607,7 +2585,7 @@ def test_a_stopped_turn_does_not_teach_the_next_one_to_stop(tmp_path):
 
 
 def _route_probe(monkeypatch):
-    """Record which loop a dispatch reaches, without running either."""
+    """Record the requests a dispatch sends to the loop, without running it."""
     import shamsu.cli.repl as repl
 
     taken: list[tuple[str, str]] = []
@@ -2615,17 +2593,11 @@ def _route_probe(monkeypatch):
     async def fake_simple(user_input, workspace, console, session_logger=None, **kwargs):
         taken.append(("simple", str(user_input)))
 
-    async def fake_legacy(*args, **kwargs):
-        taken.append(("legacy", str(args[0]) if args else ""))
-        return None
-
     monkeypatch.setattr(repl, "_run_simple_chat", fake_simple)
-    monkeypatch.setattr(repl, "_run_agent_chat", fake_legacy)
     return repl, taken
 
 
 def test_proceeding_with_a_plan_stays_in_simple_mode(tmp_path, monkeypatch):
-    monkeypatch.delenv("SHAMSU_LEGACY_ROUTING", raising=False)
     repl, taken = _route_probe(monkeypatch)
 
     pending = {
@@ -2643,7 +2615,6 @@ def test_proceeding_with_a_plan_stays_in_simple_mode(tmp_path, monkeypatch):
 
 def test_a_pending_prd_plan_stays_in_simple_mode(tmp_path, monkeypatch):
     """This is the exact route that poisoned a live session."""
-    monkeypatch.delenv("SHAMSU_LEGACY_ROUTING", raising=False)
     repl, taken = _route_probe(monkeypatch)
 
     pending = {"created_from_prompt": "build the product from SPEC.md", "prd_path": "SPEC.md"}
@@ -2656,7 +2627,6 @@ def test_a_pending_prd_plan_stays_in_simple_mode(tmp_path, monkeypatch):
 
 
 def test_resuming_a_paused_plan_stays_in_simple_mode(tmp_path, monkeypatch):
-    monkeypatch.delenv("SHAMSU_LEGACY_ROUTING", raising=False)
     repl, taken = _route_probe(monkeypatch)
 
     paused = {
@@ -2675,84 +2645,6 @@ def test_resuming_a_paused_plan_stays_in_simple_mode(tmp_path, monkeypatch):
     assert "step one" not in instruction, "already-done steps were replayed"
 
 
-def test_legacy_routing_still_reaches_the_old_loop(tmp_path, monkeypatch):
-    """The escape hatch must keep working, or the pinned suite is testing nothing."""
-    monkeypatch.setenv("SHAMSU_LEGACY_ROUTING", "1")
-    repl, taken = _route_probe(monkeypatch)
-
-    pending = {"created_from_prompt": "build it", "prd_path": "SPEC.md"}
-    try:
-        asyncio.run(
-            repl._execute_pending_prd_plan(pending, "yes", tmp_path, repl.Console(), None)
-        )
-    except Exception:
-        pass  # the legacy path needs far more scaffolding; reaching it is the point
-
-    assert "simple" not in [where for where, _ in taken]
-
-
-def test_no_slash_command_can_reach_the_legacy_loop_unguarded():
-    """A structural check, so a new handler cannot quietly reopen the hole.
-
-    Walks repl.py's call graph from every handler main() dispatches and fails if
-    one reaches `_run_agent_chat` without a `_legacy_routing_enabled` guard on
-    the way.
-    """
-    import ast
-    import collections
-    from pathlib import Path as _Path
-
-    import shamsu.cli.repl as repl
-
-    source = _Path(repl.__file__).read_text(encoding="utf-8", errors="replace")
-    tree = ast.parse(source)
-    functions = {
-        node.name: node
-        for node in tree.body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    }
-
-    def calls(node):
-        found = set()
-        for child in ast.walk(node):
-            if isinstance(child, ast.Call):
-                target = child.func
-                name = (
-                    target.id
-                    if isinstance(target, ast.Name)
-                    else target.attr if isinstance(target, ast.Attribute) else None
-                )
-                if name in functions:
-                    found.add(name)
-        return found
-
-    guarded = {
-        name
-        for name, node in functions.items()
-        if "_legacy_routing_enabled" in calls(node)
-    }
-    edges = {name: calls(node) for name, node in functions.items()}
-
-    unguarded = []
-    for handler in sorted(calls(functions["main"])):
-        if handler in guarded:
-            continue
-        queue = collections.deque([(handler, [handler])])
-        seen = {handler}
-        while queue:
-            current, path = queue.popleft()
-            for target in sorted(edges.get(current, ())):
-                if target == "_run_agent_chat":
-                    unguarded.append(" -> ".join(path + [target]))
-                    queue.clear()
-                    break
-                if target not in seen and target not in guarded:
-                    seen.add(target)
-                    queue.append((target, path + [target]))
-
-    assert not unguarded, "unguarded routes into the legacy loop:\n" + "\n".join(unguarded)
-
-
 # --- remote control must speak the same vocabulary -----------------------
 # Telegram resumes the LATEST session in the workspace - normally the one the
 # desktop REPL is sitting in - and it wrote no chat log of its own, so a legacy
@@ -2760,7 +2652,6 @@ def test_no_slash_command_can_reach_the_legacy_loop_unguarded():
 
 
 def test_a_telegram_message_runs_the_same_loop_as_the_desktop(tmp_path, monkeypatch):
-    monkeypatch.delenv("SHAMSU_LEGACY_ROUTING", raising=False)
     import shamsu.integrations.telegram.sessions as telegram_sessions
 
     used: list[str] = []
@@ -2769,18 +2660,16 @@ def test_a_telegram_message_runs_the_same_loop_as_the_desktop(tmp_path, monkeypa
         def __init__(self, *args, **kwargs):
             used.append("simple")
 
+        def cancel(self):
+            return False
+
         async def run(self, text):
             from shamsu.agents.simple_chat import SimpleChatResult
 
             return SimpleChatResult(final="done via simple mode")
 
-    def _legacy(*args, **kwargs):
-        used.append("legacy")
-        raise AssertionError("Telegram reached the legacy loop in simple mode")
-
     monkeypatch.setattr("shamsu.agents.simple_chat.SimpleChatLoop", _Loop)
     monkeypatch.setattr("shamsu.agents.chat_loop._default_ollama_client", lambda *a, **k: object())
-    monkeypatch.setattr(telegram_sessions, "AgentChatLoop", _legacy)
 
     class _Progress:
         def step(self, *args, **kwargs):
@@ -2794,54 +2683,6 @@ def test_a_telegram_message_runs_the_same_loop_as_the_desktop(tmp_path, monkeypa
 
     assert final == "done via simple mode"
     assert used == ["simple"]
-
-
-def test_only_guarded_places_build_the_legacy_loop():
-    """A structural check: nothing may construct AgentChatLoop unguarded.
-
-    Two entry points existed - the REPL's own `_run_agent_chat`, and Telegram,
-    which had no guard at all. Any third one is the same bug again.
-    """
-    import ast
-    from pathlib import Path as _Path
-
-    import shamsu
-
-    root = _Path(shamsu.__file__).parent
-    offenders = []
-    for path in root.rglob("*.py"):
-        if "__pycache__" in path.parts or "legacy-code" in path.parts:
-            continue
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
-        except SyntaxError:
-            continue
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            target = node.func
-            name = getattr(target, "id", None) or getattr(target, "attr", None)
-            if name != "AgentChatLoop":
-                continue
-            # The enclosing function must consult simple mode somewhere.
-            enclosing = None
-            for candidate in ast.walk(tree):
-                if isinstance(candidate, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    if candidate.lineno <= node.lineno <= (candidate.end_lineno or 0):
-                        if enclosing is None or candidate.lineno > enclosing.lineno:
-                            enclosing = candidate
-            if enclosing is not None and enclosing.name == "_run_agent_chat":
-                # THE legacy runner. It is reached only through guarded callers,
-                # which `test_no_slash_command_can_reach_the_legacy_loop_unguarded`
-                # verifies by walking the call graph.
-                continue
-            body = ast.dump(enclosing) if enclosing is not None else ""
-            if "simple_mode_enabled" not in body and "_legacy_routing_enabled" not in body:
-                offenders.append(f"{path.name}:{node.lineno}")
-
-    assert not offenders, (
-        "AgentChatLoop is built without checking simple mode at: " + ", ".join(offenders)
-    )
 
 
 # --- approval must not fight the spinner ---------------------------------
@@ -4956,7 +4797,7 @@ def test_a_file_finished_before_the_turn_ends_is_not_failed_for_being_unfinished
     asyncio.run(loop.run("build game.js in two pieces"))
 
     assert not [e for e in ledger.events if e["type"] == "verification_failed"]
-    assert [e for e in ledger.events if e["type"] == "verification_passed"]
+    assert [e for e in ledger.events if e["type"] == "verification_inconclusive"]
 
 
 def test_a_complete_javascript_file_passes(tmp_path, monkeypatch):
@@ -4973,8 +4814,10 @@ def test_a_complete_javascript_file_passes(tmp_path, monkeypatch):
 
     report = _verify_json(loop, ["ok.js"])
 
+    # No fault found, and no claim that it was parsed: only brackets were compared.
     assert report["ok"] is True
-    assert report["data"]["checked"] == ["ok.js"]
+    assert report["data"]["balanced"] == ["ok.js"]
+    assert report["data"]["checked"] == []
 
 
 def test_python_is_still_compiled(tmp_path):
@@ -4999,6 +4842,27 @@ def test_a_mix_says_which_files_were_checked_and_which_were_not(tmp_path, monkey
     assert report["data"]["skipped"] == ["plan.md (no checker for .md)"]
     assert "Checked app.py: no syntax errors." in report["message"]
     assert "NOT checked: plan.md" in report["message"]
+
+
+def test_matching_brackets_are_not_reported_as_a_syntax_check(tmp_path):
+    """Audit F17: broken TypeScript came back "no syntax errors" because its
+    brackets balance, and that went into the ledger as a passed check."""
+    from shamsu.action_ledger.ledger import start_run
+
+    (tmp_path / "bad.ts").write_text("const x: = 1;\n", encoding="utf-8")
+    (tmp_path / "good.py").write_text("x = 1\n", encoding="utf-8")
+    loop = _loop(tmp_path, [])
+    ledger = loop.action_ledger = start_run(tmp_path, "check")
+
+    report = _verify_json(loop, ["bad.ts", "good.py"])
+    loop._record_verification(json.dumps(report))
+
+    assert report["data"]["checked"] == ["good.py"]
+    assert report["data"]["balanced"] == ["bad.ts"]
+    assert "Brackets match in bad.ts" in report["message"]
+    events = [json.loads(line) for line in ledger.events_path.read_text("utf-8").splitlines()]
+    passed = [e["verifier_id"] for e in events if e["type"] == "verification_passed"]
+    assert passed == ["syntax:good.py"]
 
 
 def test_node_check_is_used_when_node_is_installed(tmp_path, monkeypatch):
@@ -5937,19 +5801,41 @@ def test_a_broken_written_file_records_a_verification_failure(tmp_path, monkeypa
     assert failures[0]["verifier_id"] == "syntax:main.js"
 
 
-def test_a_good_written_file_records_a_pass(tmp_path, monkeypatch):
-    monkeypatch.setenv("SHAMSU_DISABLE_NODE_CHECK", "1")
+def test_a_good_written_file_records_a_pass(tmp_path):
     ledger = _RecordingLedger()
     loop = _verified(
         tmp_path,
-        [_tool("write_file", filepath="main.js", content="const a = 1;\n"), _text("done")],
+        [_tool("write_file", filepath="main.py", content="a = 1\n"), _text("done")],
         ledger,
         max_rounds=2,
     )
 
-    asyncio.run(loop.run("write main.js"))
+    asyncio.run(loop.run("write main.py"))
 
     assert [e for e in ledger.events if e["type"] == "verification_passed"]
+
+
+def test_a_repaired_file_nobody_can_parse_is_neither_failed_nor_passed(tmp_path):
+    from shamsu.action_ledger.ledger import ActionLedger
+
+    ledger = _RecordingLedger()
+    loop = _verified(
+        tmp_path,
+        [
+            _tool("write_file", filepath="main.ts", content="function f() { ) }\n"),
+            _tool("write_file", filepath="main.ts", content="function f() {}\n"),
+            _text("done"),
+        ],
+        ledger,
+        max_rounds=3,
+    )
+
+    asyncio.run(loop.run("write main.ts"))
+
+    kinds = [e["type"] for e in ledger.events if e["type"].startswith("verification_")]
+    assert "verification_failed" in kinds
+    assert "verification_passed" not in kinds
+    assert not ActionLedger._has_unrecovered_verification_failure(ledger.events)
 
 
 def test_fixing_the_file_later_clears_the_earlier_failure(tmp_path, monkeypatch):
@@ -7374,10 +7260,10 @@ def test_the_developer_skill_agrees_with_the_shipped_write_path(tmp_path):
     """It said "Default to write_file with the COMPLETE file content" - the
     exact opposite of the 60-line rule the tool now enforces. A skill that
     fights the harness is worse than no skill."""
-    from shamsu.agents.simple_chat import _skill_catalog
+    from shamsu.agents.simple_chat import _discovered_skills
 
-    _skill_catalog.cache_clear()
-    body = _skill_catalog(tmp_path).skills["developer"].instructions
+    _discovered_skills.cache_clear()
+    body = _discovered_skills(tmp_path).skills["developer"].instructions
 
     assert "COMPLETE file content" not in body
     assert "60 lines" in body
@@ -9117,7 +9003,9 @@ def test_read_file_is_withdrawn_after_three_reads_answered_from_cache(tmp_path):
         "\n".join(f"line_{i} = {i}" for i in range(400)) + "\n", encoding="utf-8"
     )
     loop = _loop(tmp_path, [_text("ok")])
-    offered = lambda: {s["function"]["name"] for s in loop._sent_schemas()}
+
+    def offered() -> set[str]:
+        return {s["function"]["name"] for s in loop._sent_schemas()}
 
     loop._execute("read_file", {"filepath": "big.py", "start_line": 100, "end_line": 250})
     assert "read_file" in offered()
@@ -9553,6 +9441,8 @@ def test_the_speed_reaches_the_display_on_a_status_event(tmp_path):
     into the loop cannot run on a phone."""
     from shamsu.agents.simple_chat import counters_for, set_active_session
 
+    # Built first: a new loop makes its own conversation the active one.
+    loop = _loop(tmp_path, [_text("done")])
     set_active_session("speed-test-3")
     counters = counters_for("speed-test-3")
     counters.last_eval_tokens = 300
@@ -9560,7 +9450,6 @@ def test_the_speed_reaches_the_display_on_a_status_event(tmp_path):
     counters.last_window = 32768
     counters.last_prompt_tokens = 12000
 
-    loop = _loop(tmp_path, [_text("done")])
     fields = loop._meter_fields()
     assert abs(fields["tokens_per_second"] - 30.0) < 0.001
 
@@ -9788,7 +9677,7 @@ def test_the_honest_ratio_never_changes_which_branch_is_taken(tmp_path):
     one was equivalent - it is equivalent only for this one comparison.
     """
     from shamsu.agents.simple_chat import ELIDE_PRESSURE_FRACTION
-    from shamsu.context.budget import count_tokens, messages_tokens
+    from shamsu.context.budget import messages_tokens
 
     for exchanges in (2, 5, 10, 20, 40, 80):
         loop = _loop(tmp_path, [_text("ok")])

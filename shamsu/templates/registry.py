@@ -10,12 +10,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
-from shamsu.templates.django.checker import BackendConsistencyChecker
 from shamsu.templates.django.docs import render_generated_project_readme
 from shamsu.templates.django.frontend import render_django_test_files, render_frontend_django_files
 from shamsu.templates.django.generators import render_backend_django_files
 from shamsu.templates.django.renderer import render_fixed_django_files
-from shamsu.types import Archetype, GenerationManifest, Hole, ProjectSpec
+from shamsu.types import Archetype, GenerationManifest, ProjectSpec
 
 
 class TemplateProvider(Protocol):
@@ -34,27 +33,6 @@ class TemplateProvider(Protocol):
 class DjangoTemplateProvider:
     archetype: Archetype
 
-    def smoke_test(self) -> bool:
-        return True
-
-    def build_manifest(self, project: ProjectSpec) -> GenerationManifest:
-        holes = [
-            Hole(
-                id=f"django:{file.path}",
-                hole_type=file.generator,
-                target_file=file.path,
-                description=f"Generate {file.path} using {file.generator}.",
-                depends_on=file.depends_on,
-                specialist=file.specialist or "template",
-            )
-            for file in project.generation_order
-            if file.specialist is not None
-        ]
-        return GenerationManifest(holes=holes)
-
-    def render_fixed(self, project: ProjectSpec) -> dict[str, str]:
-        return render_fixed_django_files(project)
-
     def render_all(self, project: ProjectSpec) -> dict[str, str]:
         return {
             **render_fixed_django_files(project),
@@ -68,15 +46,6 @@ class DjangoTemplateProvider:
 @dataclass(frozen=True)
 class GenericWebTemplateProvider:
     archetype: Archetype = Archetype.GENERIC_WEB
-
-    def smoke_test(self) -> bool:
-        return True
-
-    def build_manifest(self, project: ProjectSpec) -> GenerationManifest:
-        return GenerationManifest()
-
-    def render_fixed(self, project: ProjectSpec) -> dict[str, str]:
-        return self.render_all(project)
 
     def render_all(self, project: ProjectSpec) -> dict[str, str]:
         title = project.project_name.replace("_", " ").title()
@@ -102,9 +71,3 @@ _PROVIDERS: dict[Archetype, TemplateProvider] = {
 
 def get_template_provider(archetype: Archetype) -> TemplateProvider:
     return _PROVIDERS.get(archetype, _PROVIDERS[Archetype.GENERIC_WEB])
-
-
-def backend_checker_for(archetype: Archetype):
-    if archetype in {Archetype.WEB_CRUD, Archetype.REST_API}:
-        return BackendConsistencyChecker
-    return None

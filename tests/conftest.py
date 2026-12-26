@@ -5,7 +5,6 @@ from typing import Any
 
 import pytest
 
-from shamsu.abstract.types import GateResult
 from shamsu.memory.types import MemoryGate
 
 
@@ -15,39 +14,6 @@ def _memory_queue_cleanup():
 
     yield
     reset_memory_queues(timeout=0.2)
-
-
-@pytest.fixture(autouse=True)
-def _pin_legacy_routing(monkeypatch, request):
-    """Existing tests drive `_handle_request` to assert ROUTER behaviour.
-
-    Simple mode is now the production default and short-circuits that router
-    before it runs, so without this those tests would silently stop testing what
-    they were written for - and worse, they would reach a real Ollama and hang,
-    because the simple loop builds a live client.
-
-    The router still ships behind SHAMSU_LEGACY_ROUTING, so pinning it here is
-    what those tests actually mean. `tests/test_simple_chat.py` owns the new
-    default and opts out.
-    """
-    if request.node.fspath.basename == "test_simple_chat.py":
-        yield
-        return
-    monkeypatch.setenv("SHAMSU_LEGACY_ROUTING", "1")
-    yield
-
-
-class _AlwaysOpenAbstractService:
-    """Stand-in used only for AgentOrchestrator's default (no explicit
-    abstract_service passed). Tests that construct their own AbstractService
-    and pass it explicitly are unaffected - see tests/test_abstract_*.py."""
-
-    def __init__(self, *_args, **_kwargs) -> None:
-        pass
-
-    def ensure_ready(self, auto_build: bool = True) -> GateResult:
-        return GateResult(allowed=True)
-
 
 
 class _AlwaysOpenMemoryService:
@@ -66,23 +32,9 @@ class _AlwaysOpenMemoryService:
 
 @pytest.fixture(autouse=True)
 def _graphiti_memory_gate_open(monkeypatch):
-    from shamsu.agents import orchestrator as orchestrator_module
-    from shamsu.agents import chat_loop as chat_loop_module
     from shamsu.llm import manager as manager_module
 
-    monkeypatch.setattr(orchestrator_module, "MemoryService", _AlwaysOpenMemoryService)
-    monkeypatch.setattr(chat_loop_module, "MemoryService", _AlwaysOpenMemoryService)
     monkeypatch.setattr(manager_module, "MemoryService", _AlwaysOpenMemoryService)
-@pytest.fixture(autouse=True)
-def _codebase_memory_gate_open(monkeypatch):
-    """Default the Codebase-Memory MCP startup gate to open for the existing
-    test suite, which predates this requirement and doesn't install the real
-    upstream binary. Only replaces the name AgentOrchestrator falls back to
-    when no abstract_service is injected; tests that specifically cover gate
-    behaviour construct and pass their own AbstractService/fake adapter."""
-    from shamsu.agents import orchestrator as orchestrator_module
-
-    monkeypatch.setattr(orchestrator_module, "AbstractService", _AlwaysOpenAbstractService)
 
 
 ALLOW_LIVE_OLLAMA_ENV = "SHAMSU_TESTS_ALLOW_LIVE_OLLAMA"
@@ -152,7 +104,7 @@ def _no_live_ollama(monkeypatch):
             monkeypatch.setattr(ollama.AsyncClient, name, refuse_async, raising=False)
 
     # The SDK is only half of it. `LLMManager` - which the legacy path uses, and
-    # which `_pin_legacy_routing` above steers nearly every test file into -
+    # which `_choose_the_router` above steers some test files into -
     # talks to `/api/generate` and `/api/chat` with RAW httpx
     # (`llm/manager.py:290`, `:497`), so patching the ollama package alone left
     # the busiest route to a live server wide open. That is why the suite still

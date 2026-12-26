@@ -4,13 +4,10 @@ import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
-from shamsu.agents.orchestrator import AgentOrchestrator
 from shamsu.memory.graphiti_adapter import FALKORDB_IMAGE, GraphitiAdapter, is_local_uri
 from shamsu.memory.policy import MemoryPolicy
 from shamsu.memory.service import MemoryService
 from shamsu.memory.types import GraphitiHealth, LongTermMemory
-from tests.test_abstract_service import FakeCodebaseMemoryAdapter
-from shamsu.abstract.service import AbstractService
 
 
 class FakeGraphitiAdapter:
@@ -51,29 +48,6 @@ class FakeGraphitiAdapter:
 
     def forget(self, workspace: Path, memory_id_or_query: str) -> dict:
         return {"ok": True, "forgot": memory_id_or_query}
-
-
-def test_agent_mode_proceeds_degraded_when_graphiti_unavailable(tmp_path):
-    """A workspace with no Graphiti (fresh checkout, PRD-build target, ...) must
-    NOT be bricked: the orchestrator runs in degraded mode on the local SQLite
-    fallback instead of hard-blocking behind '/memory setup'."""
-    memory = MemoryService(tmp_path, adapter=FakeGraphitiAdapter(available=False))
-    abstract = AbstractService(tmp_path, adapter=FakeCodebaseMemoryAdapter(available=True))
-
-    result = AgentOrchestrator(tmp_path, abstract_service=abstract, memory_service=memory).run("explain auth")
-
-    # Proceeds to normal routing (not handled by a memory block).
-    assert result.handled is False
-    assert result.action != "memory.blocked"
-
-
-def test_startup_enters_normal_mode_when_graphiti_healthy(tmp_path):
-    memory = MemoryService(tmp_path, adapter=FakeGraphitiAdapter(available=True))
-    abstract = AbstractService(tmp_path, adapter=FakeCodebaseMemoryAdapter(available=True))
-
-    result = AgentOrchestrator(tmp_path, abstract_service=abstract, memory_service=memory).run("explain auth")
-
-    assert result.handled is False
 
 
 def test_memory_setup_uses_managed_tool_path(tmp_path):

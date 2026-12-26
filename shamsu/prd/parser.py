@@ -286,7 +286,3 @@ def _add_source_ref(
     item = {"page": page, "kind": kind}
     if item not in refs.setdefault(section, []):
         refs[section].append(item)
-
-
-def parse_markdown_prd(file_path: Path) -> ParsedPRD:
-    return MarkdownPRDParser().parse(file_path)

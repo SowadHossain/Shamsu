@@ -1,4 +1,4 @@
-/* SHAMSU web portal. No framework, no build step, no CDN - this file is the
+/* The Shamsu web page. No framework, no build step, no CDN - this file is the
  * whole client.
  *
  * Two rules worth naming, because both are easy to get wrong and both were got
@@ -6,10 +6,9 @@
  *
  * 1. STICKY BOTTOM. Auto-scroll only when the view is already at the bottom.
  *    If you have scrolled up to read something, an arriving line must not yank
- *    you back down; it increments a "N new" button instead. During a long turn
+ *    you back down; it shows "New activity below" instead. During a long turn
  *    output is near-continuous, which is exactly when holding your place
- *    matters most. SmallCTL's TUI snapped to bottom on every append and made
- *    its own scrollback useless.
+ *    matters most.
  *
  * 2. NEVER innerHTML. Every string here is somebody's file path, prompt or
  *    model output. `textContent` throughout, so a transcript containing markup
@@ -23,13 +22,18 @@ const APPROVAL_POLL_MS = 2000;
 const state = {
   token: "",
   workspace: null,
+  workspaces: [],
   session: null,
   base: "",
   stream: null,
-  pendingNew: 0,
+  pendingNew: false,
   turnId: "",
   running: false,
-  seenApprovals: new Set(),
+  approvals: [],
+  approvalsShown: "",
+  deciding: new Set(),
+  runningChats: new Map(),
+  finishedChats: new Set(),
   commands: [],
   paletteIndex: 0,
   telegram: null,
@@ -38,9 +42,29 @@ const state = {
   sending: false,
   drafts: new Map(),
   runtime: null,
+  verbose: false,
 };
 
 const el = (id) => document.getElementById(id);
+
+/* Small builder so a row of markup reads as one: make("p", "note", "text"). */
+function make(tag, className = "", ...children) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  node.append(...children.filter((child) => child !== null && child !== undefined));
+  if (tag === "button") node.type = "button";
+  return node;
+}
+
+function icon(name, className = "") {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("aria-hidden", "true");
+  if (className) svg.setAttribute("class", className);
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", `#i-${name}`);
+  svg.append(use);
+  return svg;
+}
 
 /* --- transport ---------------------------------------------------------- */
 
@@ -74,10 +98,8 @@ const post = (path, body) =>
 
 /* --- sidebar ------------------------------------------------------------ *
  *
- * Collapsed by default and loaded lazily. With 126 threads in one project,
- * fetching every session for every workspace at boot meant a wall of names
- * nobody asked for and one request that dominated startup. A group fetches its
- * threads the first time it is opened, and not before.
+ * A project loads its chats the first time it is opened, and not before. With
+ * 126 chats in one project, fetching every list at startup dominated it.
  */
 
 const THREADS_SHOWN = 25;
@@ -99,10 +121,12 @@ function rememberGroups(open) {
   }
 }
 
-function rememberOpenWorkspace(workspaceId) {
-  const open = openGroups();
-  open.add(workspaceId);
-  rememberGroups(open);
+/* "Untitled Session (3)" tells nobody anything. Say what was asked, if known. */
+function chatTitle(session) {
+  const title = (session?.title || "").trim();
+  if (title && !/^(Untitled|SHAMSU) Session( \(\d+\))?$/.test(title)) return title;
+  const asked = (session?.last_user_prompt || "").trim().split("\n")[0];
+  return asked ? asked.slice(0, 60) : "New chat";
 }
 
 async function loadWorkspaces() {
@@ -112,52 +136,35 @@ async function loadWorkspaces() {
     state.workspace =
       workspaces.find((workspace) => workspace.id === state.workspace.id) || state.workspace;
   }
+  el("new-thread").hidden = !workspaces.length;
   const tree = el("tree");
   tree.replaceChildren();
-
   if (!workspaces.length) {
-    const empty = document.createElement("p");
-    empty.className = "ws-empty";
-    empty.textContent = "No projects yet. Use Add a project to choose a folder.";
-    tree.append(empty);
+    tree.append(make("p", "ws-empty", "No projects yet."));
     return;
   }
 
   const open = openGroups();
-  // Nothing remembered yet: open the one you worked in last, which is now
-  // first. Opening all of them would be the wall this replaces.
-  const isFirstVisit = open.size === 0;
+  // Nothing remembered yet: open the one you worked in last, which is first.
+  if (!open.size) open.add(workspaces[0].id);
+  if (state.workspace) open.add(state.workspace.id);
+  rememberGroups(open);
 
-  workspaces.forEach((workspace, index) => {
-    const group = document.createElement("section");
-    group.className = "group";
-    group.dataset.workspaceId = workspace.id;
-
-    const header = document.createElement("button");
-    header.type = "button";
-    header.className = "ws";
-    header.dataset.workspaceId = workspace.id;
-    const chevron = document.createElement("span");
-    chevron.className = "chev";
-    chevron.textContent = "\u203a";
-    const name = document.createElement("span");
-    name.className = "ws-name";
-    name.textContent = workspace.name;
-    const count = document.createElement("span");
-    count.className = "count";
-    count.textContent = String(workspace.session_count);
-    header.append(chevron, name, count);
+  for (const workspace of workspaces) {
+    const name = make("span", "ws-name", workspace.name);
+    const header = make("button", "ws", icon("chev", "chev"), name);
     header.title = workspace.path;
+    const add = make("button", "icon-btn", icon("plus"));
+    add.title = add.ariaLabel = `New chat in ${workspace.name}`;
+    add.addEventListener("click", () => startChat(workspace));
 
-    const body = document.createElement("div");
-    body.className = "group-body";
-
-    const shouldOpen = isFirstVisit ? index === 0 : open.has(workspace.id);
-    setGroupOpen(group, shouldOpen);
-    if (shouldOpen) loadGroup(workspace, body);
+    const body = make("div", "group-body");
+    const group = make("section", "group", make("div", "ws-row", header, add), body);
+    group.dataset.workspaceId = workspace.id;
+    setGroupOpen(group, open.has(workspace.id));
+    if (open.has(workspace.id)) loadGroup(workspace, body);
 
     header.addEventListener("click", () => {
-      selectWorkspace(workspace);
       const nowOpen = !group.classList.contains("open");
       setGroupOpen(group, nowOpen);
       const remembered = openGroups();
@@ -169,81 +176,97 @@ async function loadWorkspaces() {
       }
       rememberGroups(remembered);
     });
-
-    group.append(header, body);
     tree.append(group);
-  });
-  markActiveWorkspace();
+  }
 }
 
 function setGroupOpen(group, open) {
   group.classList.toggle("open", open);
-  group.querySelector(".group-body")?.toggleAttribute("hidden", !open);
+  group.querySelector(".ws").setAttribute("aria-expanded", String(open));
+  group.querySelector(".group-body").hidden = !open;
 }
 
 async function loadGroup(workspace, body) {
+  if (!body.childElementCount) body.append(make("p", "ws-empty", "Loading\u2026"));
   body.dataset.loaded = "1";
-  const loading = document.createElement("p");
-  loading.className = "ws-empty";
-  loading.textContent = "Loading\u2026";
-  body.replaceChildren(loading);
-
-  let sessions = [];
+  let sessions;
   try {
     ({ sessions } = await api(`/api/workspaces/${workspace.id}/sessions`));
   } catch (error) {
-    loading.textContent = `Could not read: ${error.message}`;
+    delete body.dataset.loaded;
+    body.replaceChildren(make("p", "ws-empty", `Could not load chats: ${error.message}`));
     return;
   }
-  body.replaceChildren();
+  const current = sessions.find((session) => session.session_id === state.session?.session_id);
+  if (current) {
+    state.session = current;
+    el("thread-title").textContent = chatTitle(current);
+  }
   if (!sessions.length) {
-    const empty = document.createElement("p");
-    empty.className = "ws-empty";
-    empty.textContent = "No threads here yet.";
-    body.append(empty);
+    body.replaceChildren(make("p", "ws-empty", "No chats yet."));
     return;
   }
-  renderThreads(body, sessions, workspace, THREADS_SHOWN);
-  applyFilter();
+  renderThreads(body, sessions, workspace);
 }
 
-function renderThreads(body, sessions, workspace, limit) {
-  body.replaceChildren();
-  for (const session of sessions.slice(0, limit)) {
-    body.append(threadButton(session, workspace));
-  }
-  if (sessions.length > limit) {
-    const more = document.createElement("button");
-    more.type = "button";
-    more.className = "more";
-    more.textContent = `Show all ${sessions.length}`;
+/* After a turn: the chat may have been named, and the order has changed. */
+function reloadGroup(workspaceId) {
+  const workspace = state.workspaces.find((item) => item.id === workspaceId);
+  const body = document.querySelector(`.group[data-workspace-id="${workspaceId}"] .group-body`);
+  if (workspace && body?.dataset.loaded) loadGroup(workspace, body);
+}
+
+function renderThreads(body, sessions, workspace) {
+  const showAll = body.dataset.all === "1";
+  body.replaceChildren(
+    ...sessions.slice(0, showAll ? undefined : THREADS_SHOWN)
+      .map((session) => threadButton(session, workspace)),
+  );
+  if (!showAll && sessions.length > THREADS_SHOWN) {
+    const more = make("button", "more", `Show all ${sessions.length}`);
     more.addEventListener("click", () => {
-      renderThreads(body, sessions, workspace, sessions.length);
-      applyFilter();
+      body.dataset.all = "1";
+      renderThreads(body, sessions, workspace);
     });
     body.append(more);
   }
+  paintDots();
 }
 
 function threadButton(session, workspace) {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "thread";
+  const title = chatTitle(session);
+  const button = make(
+    "button", "thread",
+    make("span", "dot"),
+    make("span", "label", title),
+    make("span", "when", relativeTime(session.updated_at)),
+  );
   button.dataset.sessionId = session.session_id;
-  button.dataset.search =
-    `${session.title} ${session.last_user_prompt} ${workspace.name}`.toLowerCase();
-
-  const label = document.createElement("span");
-  label.className = "label";
-  label.textContent = session.title || session.session_id;
-  const when = document.createElement("span");
-  when.className = "when";
-  when.textContent = relativeTime(session.updated_at);
-
-  button.append(label, when);
-  button.title = session.last_user_prompt || session.title || "";
+  button.title = session.last_user_prompt || title;
+  button.setAttribute("aria-current", String(session.session_id === state.session?.session_id));
   button.addEventListener("click", () => openSession(session, workspace));
   return button;
+}
+
+const DOT_LABELS = { waiting: "Needs your permission", running: "Working", done: "Finished" };
+
+function paintDots() {
+  const waiting = new Set(state.approvals.map((item) => item.session_id));
+  for (const button of document.querySelectorAll(".thread")) {
+    const id = button.dataset.sessionId;
+    const mark = waiting.has(id) ? "waiting"
+      : state.runningChats.has(id) ? "running"
+      : state.finishedChats.has(id) ? "done" : "";
+    const dot = button.querySelector(".dot");
+    if (mark) {
+      dot.dataset.state = mark;
+      dot.role = "img";
+      dot.title = dot.ariaLabel = DOT_LABELS[mark];
+    } else {
+      delete dot.dataset.state;
+      for (const name of ["role", "title", "aria-label"]) dot.removeAttribute(name);
+    }
+  }
 }
 
 function relativeTime(stamp) {
@@ -261,21 +284,17 @@ function relativeTime(stamp) {
   return new Date(then).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-function applyFilter() {
-  const needle = el("filter").value.trim().toLowerCase();
-  for (const group of document.querySelectorAll(".group")) {
-    let visible = 0;
-    for (const button of group.querySelectorAll(".thread")) {
-      const hidden = Boolean(needle) && !button.dataset.search.includes(needle);
-      button.hidden = hidden;
-      if (!hidden) visible += 1;
-    }
-    // While filtering, a group with nothing matching is noise - but an
-    // unopened group has nothing to match yet, so it stays.
-    const body = group.querySelector(".group-body");
-    const loaded = Boolean(body?.dataset.loaded);
-    group.hidden = Boolean(needle) && loaded && visible === 0;
-  }
+/* --- a new chat --------------------------------------------------------- *
+ *
+ * Only the empty page. The chat itself is created by the first message, so
+ * pressing the button and changing your mind leaves nothing behind.
+ */
+
+function startChat(workspace = state.workspace || state.workspaces[0]) {
+  if (!workspace) { addWorkspace(""); return; }
+  selectWorkspace(workspace);
+  closeMobileRail();
+  el("prompt").focus();
 }
 
 async function openWorkspace(workspace) {
@@ -284,77 +303,82 @@ async function openWorkspace(workspace) {
   if (!group) return;
   const body = group.querySelector(".group-body");
   setGroupOpen(group, true);
-  if (body && !body.dataset.loaded) await loadGroup(workspace, body);
+  if (!body.dataset.loaded) await loadGroup(workspace, body);
 }
 
 function selectWorkspace(workspace, updateHistory = true) {
+  closeView();
   beginSelection();
+  el("main").classList.remove("no-project");
   state.workspace = workspace;
   state.session = null;
   state.base = "";
-  rememberOpenWorkspace(workspace.id);
-  markActiveWorkspace();
-  el("thread-title").textContent = workspace.name;
-  el("thread-sub").textContent = workspace.path;
-  el("composer-scope").textContent = `Working in ${workspace.name}`;
-  el("prompt").value = "";
+  rememberGroups(openGroups().add(workspace.id));
+  markCurrent();
+  showHead("New chat", workspace);
+  el("prompt").value = state.drafts.get(draftKey()) || "";
   el("prompt").disabled = false;
-  el("send").disabled = false;
-  el("new-thread").hidden = false;
-  el("conversation").replaceChildren(workspaceEmpty(workspace));
+  el("conversation").replaceChildren(welcome(`What should we do in ${workspace.name}?`));
+  setHome(true);
+  autoGrow();
+  updateButtons();
+  panelProject();
+  loadNext();
   if (updateHistory) rememberLocation(workspace.id, "");
 }
 
-function markActiveWorkspace() {
-  for (const header of document.querySelectorAll(".ws")) {
-    header.setAttribute(
-      "aria-current",
-      String(Boolean(state.workspace) && header.dataset.workspaceId === state.workspace.id),
-    );
+function showNoProjects() {
+  const block = welcome("Add a project to start");
+  const pick = make("button", "btn primary", "Add your first project");
+  pick.addEventListener("click", () => addWorkspace(""));
+  block.append(make("p", "", "Shamsu works inside one folder at a time, on this computer."), pick);
+  el("conversation").replaceChildren(block);
+  setHome(true);
+  el("main").classList.add("no-project");
+}
+
+function welcome(title) {
+  return make("div", "welcome", make("h2", "", title));
+}
+
+function setHome(home) {
+  el("main").classList.toggle("home", home);
+}
+
+function showHead(title, workspace) {
+  el("thread-title").textContent = title;
+  el("thread-sub").textContent = workspace.name;
+  el("thread-sub").title = workspace.path;
+}
+
+function markCurrent() {
+  for (const button of document.querySelectorAll(".thread")) {
+    button.setAttribute("aria-current", String(!view.name && button.dataset.sessionId === state.session?.session_id));
   }
 }
 
-function workspaceEmpty(workspace) {
-  const empty = document.createElement("div");
-  empty.className = "welcome";
-  const title = document.createElement("h2");
-  title.textContent = `Let's work on ${workspace.name}`;
-  const description = document.createElement("p");
-  description.textContent = "Start a conversation with a task, an error, or a question about this project.";
-  const action = document.createElement("button");
-  action.type = "button";
-  action.className = "btn primary";
-  action.textContent = "New conversation";
-  action.addEventListener("click", () => newThread(""));
-  empty.append(title, description, action);
-  return empty;
-}
-
-/* --- opening a thread --------------------------------------------------- */
+/* --- opening a chat ----------------------------------------------------- */
 
 async function openSession(session, workspace, updateHistory = true) {
-  const startingDraft = !state.base ? el("prompt").value : "";
+  closeView();
   const epoch = beginSelection();
   state.session = session;
   state.workspace = workspace;
   const base = `/api/workspaces/${workspace.id}/sessions/${session.session_id}`;
   state.base = base;
-  for (const button of document.querySelectorAll(".thread")) {
-    button.setAttribute("aria-current", String(button.dataset.sessionId === session.session_id));
-  }
-  markActiveWorkspace();
-  el("thread-title").textContent = session.title || "New conversation";
-  el("thread-sub").textContent = workspace.path;
-  el("composer-scope").textContent = `Working in ${workspace.name}`;
+  state.finishedChats.delete(session.session_id);
+  markCurrent();
+  paintDots();
+  renderApprovals();
+  showHead(chatTitle(session), workspace);
   el("prompt").disabled = false;
-  el("send").disabled = false;
-  el("prompt").value = state.drafts.get(base) || startingDraft;
-  el("new-thread").hidden = false;
-  el("conversation").replaceChildren();
-  const loading = document.createElement("p");
-  loading.className = "ws-empty";
-  loading.textContent = "Loading conversation";
-  el("conversation").append(loading);
+  el("prompt").value = state.drafts.get(base) || "";
+  autoGrow();
+  updateButtons();
+  const loading = make("p", "note", "Loading chat");
+  el("conversation").replaceChildren(loading);
+  setHome(false);
+  panelProject();
   if (updateHistory) rememberLocation(workspace.id, session.session_id);
   try {
     const { messages, stream_cursor } = await api(`${base}/messages`);
@@ -368,144 +392,311 @@ async function openSession(session, workspace, updateHistory = true) {
     el("prompt").focus();
   } catch (error) {
     if (epoch !== state.selectionEpoch) return;
-    loading.textContent = `Could not load this conversation: ${error.message}`;
-    const retry = document.createElement("button");
-    retry.className = "btn"; retry.type = "button"; retry.textContent = "Try again";
+    loading.textContent = `Could not load this chat: ${error.message}`;
+    const retry = make("button", "btn", "Try again");
     retry.addEventListener("click", () => openSession(session, workspace, false));
     el("conversation").append(retry);
   }
+}
+
+async function openById(workspaceId, sessionId, updateHistory = true) {
+  const workspace = state.workspaces.find((item) => item.id === workspaceId);
+  if (!workspace) return;
+  if (!sessionId) { selectWorkspace(workspace, updateHistory); return; }
+  try {
+    const { sessions } = await api(`/api/workspaces/${workspace.id}/sessions`);
+    const found = sessions.find((item) => item.session_id === sessionId);
+    if (found) await openSession(found, workspace, updateHistory);
+    else selectWorkspace(workspace, updateHistory);
+  } catch (error) { notice(error.message, true); }
 }
 
 function renderMessages(messages) {
   const pane = el("conversation");
   pane.replaceChildren();
   // The server already decided what counts as conversation - see
-  // `api.session_messages`. It builds this list from the turn stream, the same
-  // record the terminal and the phone render, rather than from the model's
-  // context file. Filtering again here would be a second opinion about which
-  // messages are real, and the two would drift.
+  // `api.session_messages`. Filtering again here would be a second opinion
+  // about which messages are real, and the two would drift.
+  setHome(!messages.length);
   if (!messages.length) {
-    const empty = document.createElement("p");
-    empty.className = "welcome";
-    empty.textContent = "Nothing here yet. Say something below.";
-    pane.append(empty);
+    pane.append(welcome(`What should we do in ${state.workspace.name}?`));
+    loadNext();
     return;
   }
   for (const message of messages) {
-    pane.append(bubble(message.role, message.content, message));
+    if (message.role === "user") { pane.append(userBubble(message.content, message)); continue; }
+    const turn = newTurn(message.turn_id);
+    pane.append(turn);
+    for (const step of message.steps || []) {
+      if (step.kind === "tool") addStep(turn, { ...step, state: step.ok ? "done" : "failed" });
+      else addNote(turn, step.text);
+    }
+    if (message.pending) {
+      state.turnId = message.turn_id || "";
+      startTurn(turn, Date.parse(message.timestamp));
+    } else {
+      setAnswer(turn, message.content);
+      endTurn(turn, message.verdict);
+    }
   }
 }
 
-function bubble(role, content, meta) {
-  const info = typeof meta === "string" ? { source: meta } : meta || {};
-  const block = document.createElement("article");
-  block.className = `msg ${role}`;
+function userBubble(text, info = {}) {
+  const block = make("article", "msg user", make("div", "body", text || ""));
   if (info.turn_id) block.dataset.turnId = info.turn_id;
-  if (info.pending) block.dataset.pending = "true";
-  const who = document.createElement("span");
-  who.className = "who";
-  who.textContent = role === "user" ? "you" : "shamsu";
-  block.append(who);
-
-  const text = content || "";
-  if (text) {
-    const body = document.createElement("div");
-    body.className = "body";
-    if (role === "assistant") renderMarkdown(body, text);
-    else body.textContent = text;
-    block.append(body);
-  } else if (info.verdict) {
-    // A turn that ended without an answer - stopped, failed, cancelled. Shown
-    // as its verdict rather than skipped, so a thread never looks like it
-    // swallowed your question.
-    const body = document.createElement("div");
-    body.className = "body quiet";
-    body.textContent = info.verdict;
-    block.append(body);
+  // Said only when it came from somewhere OTHER than this page. The question a
+  // reader has is "did I send this, or did it arrive from my phone?"
+  if (info.source && info.source !== "web") {
+    block.append(make("span", "from", `Sent from ${info.source === "cli" ? "the terminal" : info.source === "telegram" ? "Telegram" : info.source}`));
   }
-
-  const marks = [];
-  // Badged only when the prompt came from somewhere OTHER than this browser.
-  // A thread is driven from three places, and the question a web reader
-  // actually has is "did I send this, or did it arrive from my phone?" -
-  // tagging every one of your own messages "web" would answer a question
-  // nobody asked, on every line.
-  if (role === "user" && info.source && info.source !== "web") marks.push(info.source);
-  if (role === "assistant" && text && info.verdict) marks.push(info.verdict);
-  if (marks.length) {
-    const tag = document.createElement("span");
-    tag.className = "from";
-    tag.textContent = marks.join(" / ");
-    block.append(tag);
-  }
-  const steps = Array.isArray(info.steps) ? info.steps : [];
-  if (steps.length) block.append(stepList(steps));
   return block;
 }
 
-// What the turn actually did, folded away.
-//
-// Collapsed by default and attached to its own answer, which is the whole
-// design: the first attempt at showing activity in this pane put every event
-// in the thread as a top-level row, so a finished conversation was followed by
-// the entire log again - every read_file, every "context is filling". A turn's
-// working belongs INSIDE that turn, and closed until asked for.
-function stepList(steps) {
-  const box = document.createElement("details");
-  box.className = "steps";
-  const head = document.createElement("summary");
-  const tools = steps.filter((step) => step.kind === "tool");
-  const failed = tools.filter((step) => !step.ok).length;
-  head.textContent = failed
-    ? `${tools.length} tool call${tools.length === 1 ? "" : "s"}, ${failed} failed`
-    : `${tools.length} tool call${tools.length === 1 ? "" : "s"}`;
-  box.append(head);
+/* --- one turn ----------------------------------------------------------- *
+ *
+ * What Shamsu did, then what it said. The same block is built from history and
+ * filled in live, so a chat looks identical whether or not you were watching.
+ *
+ * Steps are in plain words. The loop's own notes ("context is filling",
+ * "model responded in 4s") are kept, folded under "Technical log": they are
+ * how a strange run gets explained, and noise the rest of the time.
+ */
 
-  const list = document.createElement("ol");
-  list.className = "step-list";
-  for (const step of steps) {
-    const row = document.createElement("li");
-    if (step.kind === "tool") {
-      row.className = step.ok ? "step tool" : "step tool failed";
-      const name = document.createElement("span");
-      name.className = "step-tool";
-      name.textContent = step.tool || "tool";
-      row.append(name);
-      if (step.target) {
-        const target = document.createElement("span");
-        target.className = "step-target";
-        target.textContent = step.target;
-        row.append(target);
-      }
-      if (step.ms) {
-        const took = document.createElement("span");
-        took.className = "step-ms";
-        took.textContent = step.ms >= 1000 ? `${(step.ms / 1000).toFixed(1)}s` : `${step.ms}ms`;
-        row.append(took);
-      }
-      if (!step.ok && step.detail) {
-        const why = document.createElement("span");
-        why.className = "step-why";
-        why.textContent = step.detail;
-        row.append(why);
-      }
-    } else {
-      row.className = "step note";
-      row.textContent = step.text || "";
-    }
-    if (step.diff) {
-      const diff = document.createElement("pre");
-      diff.className = "tool-preview";
-      diff.textContent = step.diff;
-      row.append(diff);
-    }
-    list.append(row);
-  }
-  box.append(list);
-  return box;
+// tool: [icon, done, doing, tried to]
+const STEP_WORDS = {
+  read_file: ["file", "Read", "Reading", "read"],
+  read_symbol: ["file", "Read", "Reading", "read"],
+  find_and_read: ["file", "Found and read", "Finding", "find"],
+  search_and_read: ["search", "Searched for", "Searching for", "search for"],
+  list_files: ["file", "Looked through the files", "Looking through the files", "list the files"],
+  find_files: ["search", "Looked for files matching", "Looking for files matching", "find files matching"],
+  search_files: ["search", "Searched for", "Searching for", "search for"],
+  graph_search: ["search", "Searched the code for", "Searching the code for", "search the code for"],
+  explain_symbol: ["search", "Looked up", "Looking up", "look up"],
+  history_search: ["chat", "Searched earlier chats", "Searching earlier chats", "search earlier chats"],
+  write_file: ["edit", "Wrote", "Writing", "write"],
+  append_file: ["edit", "Added to", "Adding to", "add to"],
+  patch_file: ["edit", "Edited", "Editing", "edit"],
+  read_and_patch: ["edit", "Edited", "Editing", "edit"],
+  replace_symbol: ["edit", "Edited", "Editing", "edit"],
+  move_file: ["edit", "Moved", "Moving", "move"],
+  delete_file: ["close", "Deleted", "Deleting", "delete"],
+  create_and_run: ["term", "Wrote and ran", "Writing and running", "write and run"],
+  run_command: ["term", "Ran", "Running", "run"],
+  run_tests: ["term", "Ran the tests", "Running the tests", "run the tests"],
+  check_page: ["web", "Checked the page", "Checking the page", "check the page"],
+  git_status: ["file", "Checked what changed", "Checking what changed", "check what changed"],
+  git_diff: ["file", "Looked at the changes", "Looking at the changes", "look at the changes"],
+  git_log: ["file", "Looked at the history", "Looking at the history", "look at the history"],
+  web_search: ["web", "Searched the web", "Searching the web", "search the web"],
+  fetch_url: ["web", "Opened a web page", "Opening a web page", "open a web page"],
+  ask_user: ["chat", "Asked you a question", "Asking you a question", "ask you a question"],
+  use_skill: ["book", "Read a project guide", "Reading a project guide", "read a project guide"],
+  memory_remember: ["book", "Saved a note", "Saving a note", "save a note"],
+  memory_load: ["book", "Read its notes", "Reading its notes", "read its notes"],
+  memory_list: ["book", "Read its notes", "Reading its notes", "read its notes"],
+  memory_forget: ["book", "Removed a note", "Removing a note", "remove a note"],
+  select_category: ["gear", "Picked its tools", "Picking its tools", "pick its tools"],
+  contract_create: ["check", "Wrote a checklist", "Writing a checklist", "write a checklist"],
+  contract_from_plan: ["check", "Wrote a checklist", "Writing a checklist", "write a checklist"],
+  contract_from_spec: ["check", "Wrote a checklist", "Writing a checklist", "write a checklist"],
+  contract_status: ["check", "Went over the checklist", "Going over the checklist", "go over the checklist"],
+  contract_assert_pass: ["check", "Ticked off a checklist item", "Ticking off a checklist item", "tick off a checklist item"],
+  contract_assert_fail: ["check", "Marked a checklist item as failed", "Marking a checklist item", "mark a checklist item"],
+  contract_assert_skip: ["check", "Skipped a checklist item", "Skipping a checklist item", "skip a checklist item"],
+};
+
+function newTurn(turnId = "") {
+  const summary = make("summary", "", icon("chev", "chev"), make("span", "sum", ""));
+  const tech = make("details", "tech", make("summary", "", "Technical log"), make("ul"));
+  tech.hidden = true;
+  const steps = make("details", "steps", summary, make("ol", "step-list"), tech);
+  const turn = make("article", "msg assistant", steps, make("div", "body"));
+  turn.dataset.turnId = turnId;
+  return turn;
 }
 
-/* --- the live turn ------------------------------------------------------ */
+function findTurn(turnId) {
+  return [...document.querySelectorAll(".msg.assistant")].find((node) => node.dataset.turnId === turnId);
+}
+
+function liveTurn() {
+  let turn = findTurn(state.turnId);
+  if (!turn) {
+    dropWelcome();
+    turn = newTurn(state.turnId);
+    el("conversation").append(turn);
+  }
+  return turn;
+}
+
+function startTurn(turn, startedAt) {
+  turn.startedAt = Number.isFinite(startedAt) ? startedAt : Date.now();
+  turn.dataset.running = "true";
+  turn.querySelector(".steps").open = true;
+  turn.querySelector(".tech").open = state.verbose;
+  tickTurn();
+}
+
+function tickTurn() {
+  const turn = document.querySelector('.msg.assistant[data-running="true"]');
+  if (!turn) return;
+  const waiting = state.approvals.some((item) => item.session_id === state.session?.session_id);
+  const seconds = Math.max(0, Math.floor((Date.now() - turn.startedAt) / 1000));
+  turn.querySelector(".sum").textContent = waiting
+    ? "Waiting for your permission"
+    : `Working for ${duration(seconds)}`;
+}
+
+function duration(seconds) {
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+/* "done in 12s - 1 file changed - steered 2 times" is written for every
+   surface at once. Here it becomes a sentence; how often the loop corrected
+   the model goes to the technical log. */
+function readVerdict(verdict) {
+  const [head, ...rest] = (verdict || "").split(" - ");
+  const technical = rest.filter((part) => /^(steered|context trimmed)/.test(part));
+  const plain = rest
+    .filter((part) => !technical.includes(part))
+    .map((part) => part.replace(/tool call(s?) failed/, "step$1 failed"));
+  const time = head.match(/^(done in|stopped after) (.+)$/);
+  const start = time ? `${time[1] === "done in" ? "Worked for" : "Stopped after"} ${time[2]}` : sentence(head);
+  return {
+    text: [start, ...plain].join(", "),
+    bad: !time || time[1] !== "done in" || plain.some((part) => /failed|not allowed|cut off/.test(part)),
+    technical,
+  };
+}
+
+const sentence = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+
+function endTurn(turn, verdict) {
+  delete turn.dataset.running;
+  const steps = turn.querySelector(".steps");
+  for (const step of turn.querySelectorAll('.step[data-state="doing"]')) step.remove();
+  const read = readVerdict(verdict);
+  read.technical.forEach((text) => addNote(turn, text));
+  turn.querySelector(".sum").textContent = verdict ? read.text : "What Shamsu did";
+  steps.classList.toggle("bad", Boolean(verdict) && read.bad);
+  steps.open = false;
+  // A plain question and answer has nothing to unfold.
+  steps.hidden = !turn.querySelector(".step") && !(verdict && read.bad);
+}
+
+function setAnswer(turn, text) {
+  const body = turn.querySelector(".body");
+  body.replaceChildren();
+  if (text) renderMarkdown(body, withoutErrorType(text));
+}
+
+// "ConnectionError: Ollama is not running" - the first word helps nobody here.
+const withoutErrorType = (text) => text.replace(/^[A-Z]\w*Error: /, "");
+
+function addNote(turn, text) {
+  if (!text) return;
+  const tech = turn.querySelector(".tech");
+  tech.hidden = false;
+  tech.querySelector("ul").append(make("li", "", text));
+}
+
+function addStep(turn, step) {
+  const row = stepRow(step);
+  const doing = turn.querySelector('.step[data-state="doing"]');
+  if (doing) doing.replaceWith(row);
+  else turn.querySelector(".step-list").append(row);
+}
+
+function stepRow(step) {
+  const [glyph, done, doing, tried] = STEP_WORDS[step.tool]
+    || ["term", `Used ${step.tool || "a tool"}`, `Using ${step.tool || "a tool"}`, `use ${step.tool || "a tool"}`];
+  const failed = step.state === "failed";
+  const words = step.state === "doing" ? doing : failed ? `Tried to ${tried}` : done;
+  const text = make("span", "step-text", words);
+  if (step.target) text.append(" ", make("span", "mono", step.target));
+
+  const side = make("span", "step-side");
+  const rows = step.diff ? parseDiff(step.diff) : [];
+  const added = rows.filter((line) => line.kind === "add").length;
+  const removed = rows.filter((line) => line.kind === "del").length;
+  if (failed) side.append(/denied|not allowed/i.test(step.detail || "") ? "Not allowed" : "Failed");
+  else if (rows.length) {
+    if (added) side.append(make("span", "plus", `+${added}`));
+    if (added && removed) side.append(" ");
+    if (removed) side.append(make("span", "minus", `-${removed}`));
+  } else if (step.ms >= 1000) side.append(duration(Math.round(step.ms / 1000)));
+
+  const line = make(rows.length ? "summary" : "div", "step-row",
+    step.state === "doing" ? make("span", "spinner") : icon(glyph), text, side);
+  const item = make("li", failed ? "step failed" : "step");
+  item.dataset.state = step.state;
+  item.append(rows.length ? make("details", "", line, diffView(rows, step.target)) : line);
+  // The rest of the message is advice written for the model, not for you.
+  if (failed && step.detail) item.append(make("p", "step-why", step.detail.split(/(?<=[.!?])\s/)[0]));
+  return item;
+}
+
+/* --- diffs -------------------------------------------------------------- */
+
+function parseDiff(text) {
+  const rows = [];
+  let before = 0, after = 0;
+  for (const line of text.split("\n")) {
+    const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (hunk) {
+      if (rows.length) rows.push({ kind: "gap", text: "\u22ef" });
+      before = Number(hunk[1]); after = Number(hunk[2]);
+    } else if (!rows.length && !before && !after) {
+      continue; // the "--- / +++" heading, before the first hunk
+    } else if (line.startsWith("+")) rows.push({ kind: "add", num: after++, text: line.slice(1) });
+    else if (line.startsWith("-")) rows.push({ kind: "del", num: before++, text: line.slice(1) });
+    else if (line.startsWith(" ")) { rows.push({ kind: "same", num: after++, text: line.slice(1) }); before += 1; }
+    else if (line) rows.push({ kind: "gap", text: line });
+  }
+  markChangedWords(rows);
+  return rows;
+}
+
+/* A line replaced by a similar line: mark only the part that differs. */
+function markChangedWords(rows) {
+  for (let i = 0; i < rows.length; i += 1) {
+    if (rows[i].kind !== "del") continue;
+    let mid = i;
+    while (rows[mid]?.kind === "del") mid += 1;
+    let end = mid;
+    while (rows[end]?.kind === "add") end += 1;
+    if (end - mid === mid - i) {
+      for (let k = 0; k < mid - i; k += 1) {
+        const a = rows[i + k], b = rows[mid + k];
+        const short = Math.min(a.text.length, b.text.length);
+        let head = 0, tail = 0;
+        while (head < short && a.text[head] === b.text[head]) head += 1;
+        while (tail < short - head && a.text.at(-1 - tail) === b.text.at(-1 - tail)) tail += 1;
+        if ((head + tail) * 2 > short) for (const row of [a, b]) row.mark = [head, row.text.length - tail];
+      }
+    }
+    i = end - 1;
+  }
+}
+
+function diffView(rows, path) {
+  const view = make("div", "diff");
+  view.tabIndex = 0;
+  view.setAttribute("aria-label", "Changes");
+  view.setAttribute("role", "group");
+  for (const row of rows) {
+    if (row.kind === "gap") { view.append(make("div", "gap", row.text)); continue; }
+    const sign = { add: "+", del: "-", same: " " }[row.kind];
+    const code = make("span", "", ...colourCode(row.text, path));
+    const [from, to] = row.mark || [0, 0];
+    if (to > from) markRange(code, from, to);
+    view.append(make("div", row.kind, make("span", "num", String(row.num)), `${sign} `, code));
+  }
+  return view;
+}
+
+/* --- live events -------------------------------------------------------- */
 
 function subscribe() {
   if (state.stream) state.stream.close();
@@ -515,28 +706,26 @@ function subscribe() {
   const stream = new EventSource(`${base}/stream?t=${encodeURIComponent(state.token)}${cursor}`);
   state.stream = stream;
   stream.onopen = () => {
-    if (epoch === state.selectionEpoch) setConnection("Service connected");
+    if (epoch === state.selectionEpoch) setConnection("Connected");
   };
   stream.onmessage = (event) => {
     if (epoch !== state.selectionEpoch || base !== state.base) return;
     try { handleEvent(JSON.parse(event.data)); } catch { /* A malformed event cannot switch sessions. */ }
   };
   stream.onerror = () => {
-    if (epoch === state.selectionEpoch) setConnection("Reconnecting updates", true);
+    if (epoch === state.selectionEpoch) setConnection("Reconnecting", true);
   };
 }
 
 function handleEvent(event) {
-  if (event.kind === "tool.call" || event.kind === "status" || event.kind === "turn.end") el("run-activity").textContent = event.text || "Waiting for the next action";
-  if (event.turn_id && event.turn_id !== state.turnId) {
-    state.turnId = event.turn_id;
-    dropWelcome();
-  }
+  if (event.turn_id) state.turnId = event.turn_id;
+  const data = event.data || {};
   const wasAtBottom = isAtBottom();
+  let worthSeeing = true;
 
   switch (event.kind) {
-    case "turn.start":
-      setRunning(true);
+    case "turn.start": {
+      dropWelcome();
       if (event.text) {
         const pending = state.pendingPrompts.find((item) => item.base === state.base && item.text === event.text && !item.echoed);
         const existing = event.turn_id && [...document.querySelectorAll(".msg.user")].some((node) => node.dataset.turnId === event.turn_id);
@@ -544,133 +733,95 @@ function handleEvent(event) {
           pending.echoed = true;
           pending.node.classList.remove("pending");
           pending.node.dataset.turnId = event.turn_id || "";
-        } else if (!existing) el("conversation").append(bubble("user", event.text, { source: event.source, turn_id: event.turn_id }));
+        } else if (!existing) el("conversation").append(userBubble(event.text, event));
       }
-      openTurnCard();
-      break;
-    case "activity":
-      addLine(event.text, "");
-      break;
-    case "tool.call":
-      addLine(event.text, "tool");
-      break;
-    case "error":
-      addLine(event.text, "err");
-      break;
-    case "tool.result": {
-      if (event.data?.diff) {
-        const details = document.createElement("details"); details.className = "steps";
-        const summary = document.createElement("summary"); summary.textContent = `Review changes to ${event.data.target || event.data.tool}`;
-        const preview = document.createElement("pre"); preview.className = "tool-preview"; preview.textContent = event.data.diff;
-        details.append(summary, preview); liveTurn().append(details);
-      }
+      startTurn(liveTurn());
+      setRunning(true);
+      reloadGroup(state.workspace.id);
       break;
     }
+    case "activity":
+      addNote(liveTurn(), event.text);
+      worthSeeing = false;
+      break;
+    case "tool.call":
+      addStep(liveTurn(), { tool: data.tool, target: data.summary, state: "doing" });
+      break;
+    case "tool.result":
+      addStep(liveTurn(), {
+        tool: data.tool, target: data.target, ms: data.duration_ms, diff: data.diff,
+        detail: data.message, state: data.ok ? "done" : "failed",
+      });
+      if (data.diff || data.tool === "run_command") loadChanges();
+      break;
+    case "error":
+      liveTurn().querySelector(".body").append(make("p", "problem", withoutErrorType(event.text)));
+      break;
     case "status":
-      setFooter(event.text, false, event.data);
+      showMemory(data);
+      worthSeeing = false;
       break;
     case "assistant":
-      if (event.text) {
-        const pending = [...document.querySelectorAll('.msg.assistant[data-pending="true"]')].find((node) => node.dataset.turnId === event.turn_id);
-        const answer = bubble("assistant", event.text, { turn_id: event.turn_id });
-        if (pending) pending.replaceWith(answer);
-        else el("conversation").append(answer);
-      }
+      if (event.text) setAnswer(liveTurn(), event.text);
       break;
     case "turn.end":
       setRunning(false);
-      setFooter(event.text, true, event.data);
-      refreshQueue();
+      endTurn(liveTurn(), event.text);
       state.pendingPrompts = state.pendingPrompts.filter((item) => !item.echoed);
+      refreshQueue();
+      reloadGroup(state.workspace.id);
+      loadChanges();
       break;
     default:
-      break;
+      return;
   }
 
-  if (wasAtBottom) {
-    scrollToBottom(false);
-  } else {
-    state.pendingNew += 1;
-    updateJump();
-  }
+  if (wasAtBottom) scrollToBottom(false);
+  else if (worthSeeing) { state.pendingNew = true; updateJump(); }
 }
 
 function dropWelcome() {
   el("conversation").querySelector(".welcome")?.remove();
+  setHome(false);
 }
 
 function setRunning(running) {
   state.running = running;
-  const pill = el("run-pill");
-  pill.hidden = !state.session;
-  pill.textContent = running ? "Working" : "Idle";
-  pill.classList.toggle("running", running);
+  if (!running) el("stop").disabled = false;
+  updateButtons();
+  paintBusy();
 }
 
-function openTurnCard() {
-  dropWelcome();
-  const turn = document.createElement("section");
-  turn.className = "turn";
-  turn.id = "live-turn";
-  const log = document.createElement("div");
-  log.className = "log";
-  const foot = document.createElement("div");
-  foot.className = "foot";
-  turn.append(log, foot);
-  el("conversation").append(turn);
+/* Stop while it works, Send once there is something to send - a message sent
+   during a run waits its turn, so both can be useful at the same time. */
+function updateButtons() {
+  const typed = Boolean(el("prompt").value.trim());
+  el("stop").hidden = !state.running;
+  el("send").hidden = state.running && !typed;
+  el("send").disabled = state.sending || el("prompt").disabled || !typed;
 }
 
-function liveTurn() {
-  if (!document.getElementById("live-turn")) openTurnCard();
-  return document.getElementById("live-turn");
+function showMemory(data) {
+  if (typeof data.ctx_pct !== "number") return;
+  const chip = el("memory-used");
+  chip.hidden = false;
+  chip.style.setProperty("--used", `${Math.min(100, data.ctx_pct)}%`);
+  chip.lastElementChild.textContent = `${data.ctx_pct}%`;
+  const speed = data.tokens_per_second > 0 ? `. ${Math.round(data.tokens_per_second)} tokens per second` : "";
+  chip.title = `Chat memory used: ${data.ctx_pct}%${speed}`;
 }
 
-function addLine(value, variant) {
-  if (!value) return;
-  const line = document.createElement("span");
-  line.className = `line ${variant}`.trim();
-  line.textContent = value;
-  liveTurn().querySelector(".log").append(line);
-}
-
-/* Every number here already rode in on the status event and none of them were
-   shown: the browser read `text` and dropped `data`, so a turn was a spinner
-   and a sentence. A run that is 19 rounds in at 84% of its window with the
-   model at 3 tok/s looks exactly like a healthy one until it fails. */
-function meterText(data) {
-  if (!data) return "";
-  const parts = [];
-  if (data.round && data.max_rounds) parts.push(`rnd ${data.round}/${data.max_rounds}`);
-  if (typeof data.ctx_pct === "number") parts.push(`ctx ${data.ctx_pct}%`);
-  if (typeof data.tokens_per_second === "number" && data.tokens_per_second > 0) {
-    parts.push(`${Math.round(data.tokens_per_second)} tok/s`);
-  }
-  return parts.join(" / ");
-}
-
-function setFooter(value, done, data) {
-  const foot = liveTurn().querySelector(".foot");
-  foot.replaceChildren();
-  if (!done) {
-    const spinner = document.createElement("span");
-    spinner.className = "spinner";
-    foot.append(spinner);
-  }
-  foot.append(document.createTextNode(value || ""));
-
-  const meter = meterText(data);
-  if (meter) {
-    const span = document.createElement("span");
-    span.className = "meter";
-    span.textContent = ` / ${meter}`;
-    foot.append(span);
-  }
-
-  foot.classList.toggle("done", Boolean(done));
-  // A failed turn must not read as a finished one. `turn.end` carries the
-  // verdict; without this a run that died looked identical to one that worked.
-  foot.classList.toggle("failed", Boolean(done) && (data || {}).status === "failed");
-  if (done) document.getElementById("live-turn")?.removeAttribute("id");
+async function stopRun() {
+  const base = state.base;
+  if (!base) return;
+  el("stop").disabled = true;
+  try {
+    const { stopped } = await post(`${base}/stop`, {});
+    if (!stopped) {
+      notice("This run was started somewhere else. Stop it there.", true);
+      el("stop").disabled = false;
+    }
+  } catch (error) { notice(error.message, true); el("stop").disabled = false; }
 }
 
 /* --- sending ------------------------------------------------------------ */
@@ -693,14 +844,15 @@ async function send(event) {
   const base = state.base;
   const epoch = state.selectionEpoch;
   state.sending = true;
-  el("send").disabled = true;
   el("send").setAttribute("aria-busy", "true");
   box.value = "";
   state.drafts.delete(base);
+  state.drafts.delete(`new:${intendedWorkspace}`);
   autoGrow();
+  updateButtons();
   el("palette").hidden = true;
   dropWelcome();
-  const node = bubble("user", text);
+  const node = userBubble(text);
   node.classList.add("pending");
   el("conversation").append(node);
   const pending = { text, base, node, echoed: false };
@@ -708,12 +860,11 @@ async function send(event) {
   scrollToBottom(false);
   try {
     const result = await post(`${base}/prompt`, { text });
-    if (epoch === state.selectionEpoch) notice(result.queued ? result.reason || "Task queued" : "Task accepted");
+    if (epoch === state.selectionEpoch && result.queued) notice("Added to the queue. It starts when the current task ends.");
   } catch (error) {
     if (pending.echoed) return;
     node.classList.remove("pending"); node.classList.add("failed");
-    const retry = document.createElement("button");
-    retry.type = "button"; retry.className = "btn"; retry.textContent = "Retry task";
+    const retry = make("button", "btn", "Send again");
     retry.addEventListener("click", () => {
       if (state.base !== base) return;
       node.remove(); box.value = text; send({ preventDefault() {} });
@@ -723,28 +874,30 @@ async function send(event) {
     if (epoch === state.selectionEpoch) { if (!box.value) box.value = text; notice(`Could not send: ${error.message}`, true); }
   } finally {
     state.sending = false;
-    el("send").disabled = false;
     el("send").removeAttribute("aria-busy");
+    updateButtons();
     if (base === state.base) refreshQueue();
   }
 }
 
-function notice(message, bad) {
-  const hint = el("composer-hint");
-  hint.textContent = message;
-  hint.style.color = bad ? "var(--danger)" : "var(--warn)";
+function notice(message, bad, action) {
+  const button = el("toast-action");
+  button.hidden = !action;
+  if (action) { button.textContent = action[0]; button.onclick = () => { el("toast").hidden = true; action[1](); }; }
+  el("toast-text").textContent = message;
+  el("toast").classList.toggle("bad", Boolean(bad));
+  el("toast").hidden = false;
   clearTimeout(notice.timer);
-  if (bad) return;
-  notice.timer = setTimeout(() => {
-    hint.textContent = "";
-    hint.style.color = "";
-  }, 6000);
+  // A problem stays until it is dismissed; good news does not need reading twice.
+  if (!bad) notice.timer = setTimeout(() => { el("toast").hidden = true; }, action ? 12000 : 5000);
 }
 
 function autoGrow() {
   const box = el("prompt");
+  // Behind the panel or another view it has no height to measure.
+  if (!box.offsetParent) return;
   box.style.height = "auto";
-  box.style.height = `${Math.min(box.scrollHeight, window.innerHeight * 0.4)}px`;
+  box.style.height = `${box.scrollHeight}px`;
 }
 
 /* --- the queue ---------------------------------------------------------- */
@@ -759,20 +912,30 @@ async function refreshQueue() {
   strip.replaceChildren();
   strip.hidden = payload.queued.length === 0;
   for (const item of payload.queued) {
-    const chip = document.createElement("span"); chip.className = "chip";
-    const label = document.createElement("span"); label.textContent = `Queued: ${item.text.slice(0, 48)}`;
-    const drop = document.createElement("button"); drop.className = "x"; drop.type = "button";
-    drop.title = "Remove from queue"; drop.textContent = "\u00d7"; drop.setAttribute("aria-label", "Remove from queue");
+    const drop = make("button", "icon-btn", icon("close"));
+    drop.title = drop.ariaLabel = "Remove from queue";
     drop.addEventListener("click", async () => {
-      try { await post(`${base}/cancel`, { queue_id: item.queue_id }); if (base === state.base) refreshQueue(); }
+      try {
+        await post(`${base}/cancel`, { queue_id: item.queue_id });
+        const sent = state.pendingPrompts.findLast((one) => one.base === base && one.text === item.text && !one.echoed);
+        sent?.node.remove();
+        state.pendingPrompts = state.pendingPrompts.filter((one) => one !== sent);
+        if (base === state.base) refreshQueue();
+      }
       catch (error) { notice(error.message, true); }
     });
-    chip.append(label, drop); strip.append(chip);
+    strip.append(make("div", "queued", make("span", "", `Next: ${item.text}`), drop));
   }
   setRunning(Boolean(payload.running_on));
 }
 
-/* --- approvals ---------------------------------------------------------- */
+/* --- permissions -------------------------------------------------------- *
+ *
+ * Asked right above the message box, where you are already looking. "Always
+ * allow" is not offered: everything that asks here is a command, a delete, a
+ * search or an outside tool, and `safety/commands.py` never lets those be
+ * remembered.
+ */
 
 async function pollApprovals() {
   let payload;
@@ -781,78 +944,102 @@ async function pollApprovals() {
   } catch {
     return;
   }
-  const live = new Set(payload.approvals.map((item) => item.approval_id));
-  // Retract anything answered elsewhere - the phone and the terminal can
-  // answer the same question, and a card left on screen would invite a second
-  // answer to something already decided.
-  for (const id of state.seenApprovals) {
-    if (!live.has(id)) {
-      document.getElementById(`approval-${id}`)?.remove();
-      state.seenApprovals.delete(id);
-    }
-  }
-  el("approval-empty").hidden = payload.approvals.length > 0;
-  for (const approval of payload.approvals) {
-    if (state.seenApprovals.has(approval.approval_id)) continue;
-    state.seenApprovals.add(approval.approval_id);
-    el("approval-list").append(approvalCard(approval));
-    setInspector(true);
-    if (isAtBottom()) scrollToBottom(false);
-  }
+  // Anything answered elsewhere - the phone and the terminal can answer the
+  // same question - drops off here, so nobody answers it twice.
+  state.approvals = payload.approvals;
+  renderApprovals();
+  noteRunning(payload.running || []);
+  tickTurn();
+  document.title = state.approvals.length ? "Permission needed - Shamsu" : "Shamsu";
 }
 
+function noteRunning(running) {
+  const now = new Map(running.map((item) => [item.session_id, item.workspace_id]));
+  for (const [id, workspaceId] of state.runningChats) {
+    if (now.has(id) || id === state.session?.session_id) continue;
+    state.finishedChats.add(id);
+    reloadGroup(workspaceId);
+  }
+  if (now.size || state.runningChats.size) graphicsSoon();
+  state.runningChats = now;
+  paintDots();
+  paintBusy();
+}
+
+/* Every few seconds while something runs, and once more after it. */
+function graphicsSoon() {
+  if (Date.now() - (graphicsSoon.last || 0) < 8000) return;
+  graphicsSoon.last = Date.now();
+  refreshGraphics();
+}
+
+function renderApprovals() {
+  const here = state.session?.session_id || "";
+  const key = `${here}|${state.approvals.map((item) => item.approval_id).join()}`;
+  if (key === state.approvalsShown) return;
+  state.approvalsShown = key;
+  el("panel-alert").hidden = el("view-alert").hidden = !state.approvals.length;
+  const wasAtBottom = isAtBottom();
+  el("approval-list").replaceChildren(...state.approvals.map(approvalCard));
+  if (wasAtBottom) scrollToBottom(true);
+}
+
+const APPROVAL_TITLES = {
+  run_command: "Allow this command?",
+  file_delete: "Delete this file?",
+  file_edit: "Allow this change?",
+  file_write: "Allow this change?",
+  web_search: "Allow this web search?",
+  mcp_tool: "Allow this outside tool?",
+};
+
 function approvalCard(approval) {
-  const card = document.createElement("section");
-  card.className = "approval";
+  const head = make("header", "", make("h3", "", APPROVAL_TITLES[approval.action_type] || "Allow this?"));
+  if (approval.risk_level) head.append(make("span", "risk", `${sentence(approval.risk_level)} risk`));
+  const card = make("section", "approval", head);
   card.id = `approval-${approval.approval_id}`;
 
-  const title = document.createElement("h3");
-  title.textContent = "SHAMSU needs approval";
-  const what = document.createElement("div");
-  what.className = "what";
-  what.textContent = approval.description || approval.action_type || "an action";
-  const meta = document.createElement("div");
-  meta.className = "meta";
-  meta.textContent = [approval.risk_level && `risk: ${approval.risk_level}`, approval.workspace]
-    .filter(Boolean)
-    .join(" / ");
+  if (approval.session_id && approval.session_id !== state.session?.session_id) {
+    const project = state.workspaces.find((item) => item.id === approval.workspace_id);
+    const open = make("button", "", "Open that chat");
+    open.addEventListener("click", () => openById(approval.workspace_id, approval.session_id));
+    card.append(make("p", "where", `From another chat in ${project?.name || approval.workspace || "another project"}. `, open));
+  }
 
-  const row = document.createElement("div");
-  row.className = "row";
-  const allow = document.createElement("button");
-  allow.className = "btn primary";
-  allow.type = "button";
-  allow.textContent = "Allow";
-  const deny = document.createElement("button");
-  deny.className = "btn ghost";
-  deny.type = "button";
-  deny.textContent = "Deny";
+  const preview = approval.preview || "";
+  const what = approval.description || approval.action_type || "";
+  // "Run command: pytest" above a box holding "pytest" says it twice.
+  if (what && what !== `Run command: ${preview}`) card.append(make("p", "what", what));
+  if (preview) {
+    const rows = /^@@ /m.test(preview) ? parseDiff(preview) : [];
+    card.append(rows.length ? diffView(rows) : make("pre", "", preview));
+  }
 
+  const allow = make("button", "btn primary", "Allow once");
+  const deny = make("button", "btn", "Deny");
+  const lock = (locked) => { allow.disabled = deny.disabled = locked; };
+  lock(state.deciding.has(approval.approval_id));
   for (const [button, decision] of [[allow, "allow"], [deny, "deny"]]) {
     button.addEventListener("click", async () => {
-      allow.disabled = true;
-      deny.disabled = true;
+      state.deciding.add(approval.approval_id);
+      lock(true);
       try {
         const result = await post(`/api/approvals/${approval.approval_id}`, { decision });
-        if (!result.resolved) notice("already answered somewhere else");
+        if (!result.resolved) notice("Already answered somewhere else.");
+        state.approvals = state.approvals.filter((item) => item.approval_id !== approval.approval_id);
+        renderApprovals();
+        paintDots();
+        tickTurn();
+        if (!state.approvals.length) el("prompt").focus();
       } catch (error) {
         notice(error.message, true);
-        allow.disabled = false;
-        deny.disabled = false;
-        return;
+        lock(false);
+      } finally {
+        state.deciding.delete(approval.approval_id);
       }
-      card.remove();
-      state.seenApprovals.delete(approval.approval_id);
     });
   }
-  row.append(allow, deny);
-  card.append(title, what, meta);
-  if (approval.preview) {
-    const preview = document.createElement("pre");
-    preview.textContent = approval.preview;
-    card.append(preview);
-  }
-  card.append(row);
+  card.append(make("div", "row", allow, deny));
   return card;
 }
 
@@ -893,22 +1080,21 @@ function isAtBottom() {
 
 function scrollToBottom(instant) {
   const scroller = el("scroller");
-  scroller.scrollTo({ top: scroller.scrollHeight, behavior: instant ? "auto" : "smooth" });
-  state.pendingNew = 0;
+  const calm = instant || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  scroller.scrollTo({ top: scroller.scrollHeight, behavior: calm ? "auto" : "smooth" });
+  state.pendingNew = false;
   updateJump();
 }
 
 function updateJump() {
-  el("jump").hidden = state.pendingNew === 0;
-  el("jump-count").textContent = String(state.pendingNew);
+  el("jump").hidden = !state.pendingNew;
 }
 
 /* --- commands ----------------------------------------------------------- *
  *
- * A "/" at the START of an empty-ish composer opens the palette. Deliberately
- * only at the start: a path or a regex inside a prompt contains slashes, and
- * popping a menu over those would make the composer hostile to exactly the
- * text this tool is for.
+ * A "/" at the START of the message box opens the list. Deliberately only at
+ * the start: a path or a regex inside a message contains slashes, and popping
+ * a menu over those would get in the way of exactly the text this tool is for.
  */
 
 async function loadCommands() {
@@ -919,72 +1105,42 @@ async function loadCommands() {
   }
 }
 
-function paletteQuery() {
+function paletteMatches() {
   const value = el("prompt").value;
-  if (!value.startsWith("/")) return null;
-  if (value.includes("\n")) return null;
-  return value;
+  if (!value.startsWith("/") || value.includes("\n")) return [];
+  const word = value.split(/\s+/)[0].toLowerCase();
+  return state.commands.filter((command) => command.name.startsWith(word));
 }
 
 function refreshPalette() {
-  const query = paletteQuery();
+  const matches = paletteMatches();
   const palette = el("palette");
-  if (query === null) {
-    palette.hidden = true;
-    return;
-  }
-  const word = query.split(/\s+/)[0].toLowerCase();
-  const matches = state.commands.filter((command) => command.name.startsWith(word));
-  if (!matches.length) {
-    palette.hidden = true;
-    return;
-  }
-  state.paletteIndex = Math.min(state.paletteIndex, matches.length - 1);
-  palette.replaceChildren();
-  matches.forEach((command, index) => {
-    const row = document.createElement("button");
-    row.type = "button";
-    row.className = "cmd";
+  palette.hidden = !matches.length;
+  state.paletteIndex = Math.max(0, Math.min(state.paletteIndex, matches.length - 1));
+  palette.replaceChildren(...matches.map((command, index) => {
+    const row = make(
+      "button", "cmd",
+      make("span", "name", command.name),
+      make("span", "args", command.args || ""),
+      make("span", "help", command.help),
+    );
     row.setAttribute("role", "option");
     row.setAttribute("aria-selected", String(index === state.paletteIndex));
-
-    const name = document.createElement("span");
-    name.className = "name";
-    name.textContent = command.name;
-    const args = document.createElement("span");
-    args.className = "args";
-    args.textContent = command.args || "";
-    const help = document.createElement("span");
-    help.className = "help";
-    help.textContent = command.help;
-
-    row.append(name, args, help);
     row.addEventListener("click", () => acceptCommand(command));
-    palette.append(row);
-  });
-  palette.hidden = false;
-  palette.dataset.count = String(matches.length);
-}
-
-function paletteMatches() {
-  const query = paletteQuery();
-  if (query === null) return [];
-  const word = query.split(/\s+/)[0].toLowerCase();
-  return state.commands.filter((command) => command.name.startsWith(word));
+    return row;
+  }));
 }
 
 function acceptCommand(command) {
   const box = el("prompt");
   // Commands that take an argument keep the cursor after a space, so you can
   // type the path or the title without retyping the command.
-  box.value = command.args ? `${command.name} ` : command.name;
+  box.value = command.args ? `${command.name} ` : "";
   box.focus();
-  if (!command.args) {
-    runCommand(box.value.trim());
-    box.value = "";
-  }
+  if (!command.args) runCommand(command.name);
   autoGrow();
   refreshPalette();
+  updateButtons();
 }
 
 async function runCommand(line) {
@@ -998,27 +1154,27 @@ async function runCommand(line) {
       openSettings();
       return true;
     case "/threads":
-      el("filter").focus();
+      openSearch();
+      return true;
+    case "/models":
+    case "/compare":
+    case "/memory":
+      openView(name.slice(1));
       return true;
     case "/new":
-      await newThread(argument);
+      if (argument) await newThread(argument);
+      else startChat();
       return true;
     case "/workspace":
       await addWorkspace(argument);
       return true;
     case "/queue":
       await refreshQueue();
-      notice(
-        el("queue-strip").hidden ? "nothing queued" : "queued prompts shown above",
-      );
+      if (el("queue-strip").hidden) notice("Nothing is waiting in this chat.");
       return true;
     case "/approvals":
       await pollApprovals();
-      notice(
-        state.seenApprovals.size
-          ? `${state.seenApprovals.size} awaiting approval`
-          : "nothing awaiting approval",
-      );
+      if (!state.approvals.length) notice("Nothing needs your permission.");
       return true;
     default:
       return false;
@@ -1027,19 +1183,15 @@ async function runCommand(line) {
 
 function showHelp() {
   dropWelcome();
-  const block = document.createElement("article");
-  block.className = "msg assistant";
-  const body = document.createElement("div");
-  body.className = "body";
-  body.textContent = state.commands
-    .map((command) => `${command.name} ${command.args}`.trim() + ` - ${command.help}`)
-    .join("\n");
-  block.append(body);
-  el("conversation").append(block);
+  const list = make("ul");
+  for (const command of state.commands) {
+    list.append(make("li", "", make("code", "", `${command.name} ${command.args}`.trim()), ` ${command.help}`));
+  }
+  el("conversation").append(make("article", "msg assistant", make("div", "body", list)));
   scrollToBottom(false);
 }
 
-/* --- threads and workspaces --------------------------------------------- */
+/* --- chats and projects ------------------------------------------------- */
 
 async function newThread(title) {
   if (state.creatingSession) return state.creatingSession;
@@ -1053,8 +1205,7 @@ async function newThread(title) {
       if (state.workspace?.id !== workspace.id || epoch !== state.selectionEpoch) return;
       const freshWorkspace = state.workspaces.find((item) => item.id === workspace.id) || workspace;
       await openSession(session, freshWorkspace);
-      notice(`New conversation in ${freshWorkspace.name}`);
-    } catch (error) { notice(`Could not create conversation: ${error.message}`, true); }
+    } catch (error) { notice(`Could not start a chat: ${error.message}`, true); }
   })();
   state.creatingSession = task;
   try { await task; } finally { state.creatingSession = null; }
@@ -1063,9 +1214,14 @@ async function newThread(title) {
 async function addWorkspace(path) {
   if (!path) {
     el("project-error").textContent = "";
-    el("project-create").disabled = !state.runtime?.workspace_root;
-    if (state.runtime?.workspace_root && !el("project-path").value) el("project-path").value = state.runtime.workspace_root + "/";
     el("project-dialog").showModal();
+    if (!state.runtime) await refreshRuntime();
+    const root = state.runtime?.workspace_root;
+    el("project-create").disabled = !root;
+    el("project-create").parentElement.hidden = !root;
+    el("project-help").textContent = root
+      ? `Type a folder name. Projects live in ${root}.`
+      : "Paste the full path of a folder on this computer.";
     return;
   }
   try {
@@ -1084,9 +1240,11 @@ async function addWorkspace(path) {
 
 async function openSettings() {
   state.settingsFocus = document.activeElement;
-  for (const id of ["appbar", "sidebar", "main", "run-inspector"]) el(id).inert = true;
+  el("app").inert = true;
   el("drawer").hidden = false;
   el("close-settings").focus();
+  renderTheme();
+  refreshRuntime();
   try {
     renderSettings(await api("/api/settings"));
   } catch (error) {
@@ -1100,59 +1258,47 @@ async function openSettings() {
 
 function closeSettings() {
   el("drawer").hidden = true;
-  for (const id of ["appbar", "sidebar", "main", "run-inspector"]) el(id).inert = false;
+  el("app").inert = false;
   state.settingsFocus?.focus();
 }
 
 function renderSettings(settings) {
-  el("set-model").textContent = settings.model || "no model configured";
+  el("set-model").textContent = settings.model || "No model chosen";
   renderContext(settings.context);
   renderVerbosity(settings.verbosity);
   el("set-telegram").textContent = settings.telegram.configured
-    ? `token configured (${settings.telegram.source})`
-    : "no bot token";
+    ? "Bot token saved"
+    : "No bot token yet";
   fillList(el("set-tools"), settings.tools, (tool) => tool);
 }
 
 function renderContext(context) {
-  const buttons = el("ctx-buttons");
-  buttons.replaceChildren();
-  for (const bucket of context.buckets) {
-    buttons.append(
-      choice(`${Math.round(bucket / 1024)}k`, bucket === context.max_ctx, context.env_override, () =>
-        saveSetting({ chat_max_ctx: bucket }, `context window set to ${bucket}`),
-      ),
-    );
-  }
-  buttons.append(
-    choice("default", !context.saved, context.env_override, () =>
-      saveSetting({ chat_max_ctx: null }, "context window reset"),
-    ),
+  const size = (tokens) => `${Math.round(tokens / 1024)}k`;
+  const automatic = !context.saved && !context.env_override;
+  el("ctx-buttons").replaceChildren(
+    choice(automatic ? `Automatic (${size(context.max_ctx)})` : "Automatic", automatic, context.env_override, () =>
+      saveSetting({ chat_max_ctx: null }, "Chat memory is automatic")),
+    ...context.buckets.map((bucket) =>
+      choice(size(bucket), !automatic && bucket === context.max_ctx, context.env_override, () =>
+        saveSetting({ chat_max_ctx: bucket }, `Chat memory set to ${size(bucket)}`))),
   );
   el("ctx-env").hidden = !context.env_override;
-  el("ctx-meter").textContent = context.last_window
-    ? `last turn used ${Math.round(context.last_prompt_tokens / 100) / 10}k of ` +
-      `${Math.round(context.last_window / 1024)}k (${context.pct}%)`
-    : "no turn measured in this process yet";
+  el("ctx-meter").textContent = context.last_window ? `The last message used ${context.pct}% of it.` : "";
 }
 
+const DETAIL_LABELS = { quiet: "Less", normal: "Normal", verbose: "Everything" };
+
 function renderVerbosity(verbosity) {
-  const buttons = el("verb-buttons");
-  buttons.replaceChildren();
-  for (const level of verbosity.levels) {
-    buttons.append(
-      choice(level, level === verbosity.level, false, () =>
-        saveSetting({ verbosity: level }, `verbosity set to ${level}`),
-      ),
-    );
-  }
-  el("verb-kinds").textContent = `shows: ${verbosity.body_kinds.join(", ")}`;
+  state.verbose = verbosity.level === "verbose";
+  el("verb-buttons").replaceChildren(...verbosity.levels.map((level) =>
+    choice(DETAIL_LABELS[level] || level, level === verbosity.level, false, () =>
+      saveSetting({ verbosity: level }, "Detail saved"))));
 }
 
 function choice(label, pressed, disabled, onClick) {
   const button = document.createElement("button");
   button.type = "button";
-  button.className = "ctx-btn";
+  button.className = "choice";
   button.textContent = label;
   button.setAttribute("aria-pressed", String(pressed));
   button.disabled = Boolean(disabled);
@@ -1181,7 +1327,6 @@ async function saveSetting(change, message) {
 /* --- models -------------------------------------------------------------- */
 
 async function loadModels() {
-  const pick = el("model-pick");
   let models;
   try {
     models = await api("/api/models");
@@ -1189,25 +1334,27 @@ async function loadModels() {
     el("model-source").textContent = error.message;
     return;
   }
-  el("set-model").textContent = models.effective || "no model configured";
+  el("set-model").textContent = models.effective || "No model chosen";
   el("model-source").textContent = models.server_running
-    ? models.source_label
-    : `${models.source_label} - Ollama is not reachable at ${models.base_url}`;
-  // A workspace pin outranks anything chosen here. Saying so is the difference
-  // between a picker that looks broken and one that is merely outranked.
+    ? sentence(models.source_label)
+    : `Cannot reach Ollama at ${models.base_url}`;
+  // A project's own setting outranks anything chosen here. Saying so is the
+  // difference between a picker that looks broken and one that is outranked.
   el("model-shadow").hidden = !models.workspace_pin_shadows;
 
-  pick.replaceChildren();
-  pick.append(option("", "use the default for this machine"));
-  for (const model of models.models) {
-    const marks = [];
-    if (!model.installed) marks.push("not pulled");
-    if (!model.known) marks.push("untested");
-    if (model.loaded) marks.push("in VRAM");
-    pick.append(option(model.name, marks.length ? `${model.name} (${marks.join(", ")})` : model.name));
+  const chosenHere = models.source === "install";
+  for (const [id, fallback] of [
+    ["model-pick", models.source === "env" ? models.effective : "Best for this computer"],
+    ["model-quick", chosenHere ? "Best for this computer" : models.effective || "Choose a model"],
+  ]) {
+    const pick = el(id);
+    pick.replaceChildren(option("", fallback), ...models.models
+      .filter((model) => chosenHere || id === "model-pick" || model.name !== models.effective)
+      .map((model) => option(model.name, model.installed ? model.name : `${model.name} (not downloaded)`)));
+    pick.value = chosenHere ? models.effective : "";
+    pick.disabled = models.source === "env";
+    pick.hidden = false;
   }
-  pick.value = models.source === "install" ? models.effective : "";
-  pick.disabled = models.source === "env";
   renderOllama(models);
 }
 
@@ -1218,33 +1365,38 @@ function option(value, label) {
   return item;
 }
 
-async function saveModel() {
-  const chosen = el("model-pick").value;
+async function saveModel(chosen) {
   try {
     renderSettings(await post("/api/settings", { model: chosen || null }));
-    await loadModels();
-    notice(chosen ? `model set to ${chosen}` : "model reset to the default");
+    notice(chosen ? `Now using ${chosen}` : "Using the best model for this computer");
   } catch (error) {
     notice(error.message, true);
   }
+  await Promise.all([loadModels(), refreshRuntime()]);
+}
+
+async function downloadModel() {
+  el("model-download").disabled = true;
+  try { await post("/api/runtime/model"); await refreshRuntime(); }
+  catch (error) { el("model-download-status").textContent = error.message; el("model-download").disabled = false; }
 }
 
 /* --- ollama -------------------------------------------------------------- */
 
 function renderOllama(models) {
   el("ol-state").textContent = models.server_running
-    ? `running at ${models.base_url}`
-    : `not reachable at ${models.base_url}`;
+    ? `Running at ${models.base_url}`
+    : `Not reachable at ${models.base_url}`;
   el("ol-loaded").textContent = models.loaded.length
-    ? `in VRAM now: ${models.loaded.join(", ")}`
-    : "nothing loaded";
+    ? `In use by ${models.loaded.join(", ")}`
+    : "No model loaded";
   el("ol-unload").disabled = !models.loaded.length;
 }
 
 async function unloadModels() {
   try {
     const { unloaded } = await post("/api/ollama/unload", {});
-    notice(unloaded.length ? `unloaded ${unloaded.join(", ")}` : "nothing of ours was loaded");
+    notice(unloaded.length ? `Unloaded ${unloaded.join(", ")}` : "Shamsu had no model loaded");
     await loadModels();
   } catch (error) {
     notice(error.message, true);
@@ -1267,12 +1419,12 @@ async function loadTelegram() {
 
 function renderTelegram(telegram) {
   el("set-telegram").textContent = telegram.configured
-    ? `token configured (${telegram.token_source})`
-    : "no bot token";
+    ? "Bot token saved"
+    : "No bot token yet";
 
   el("tg-run").textContent = telegram.running
-    ? `polling in pid ${telegram.owner_pid}${telegram.is_this_process ? " (this server)" : ""}`
-    : "not running";
+    ? `Running${telegram.is_this_process ? "" : ` in another Shamsu window (process ${telegram.owner_pid})`}`
+    : "Not running";
 
   const facts = el("tg-facts");
   facts.replaceChildren();
@@ -1315,8 +1467,8 @@ function renderPairings(pairings) {
   list.replaceChildren();
   if (!pairings.length) {
     const empty = document.createElement("li");
-    empty.className = "empty";
-    empty.textContent = "nobody paired yet";
+    empty.className = "note";
+    empty.textContent = "No devices paired yet";
     list.append(empty);
     return;
   }
@@ -1326,7 +1478,7 @@ function renderPairings(pairings) {
     who.textContent = `${pairing.display_name || pairing.user_id} (${pairing.permission_level})`;
     const drop = document.createElement("button");
     drop.type = "button";
-    drop.className = "link-btn";
+    drop.className = "btn";
     drop.textContent = "Unpair";
     drop.addEventListener("click", () => unpair(pairing.user_id));
     row.append(who, drop);
@@ -1338,7 +1490,7 @@ async function startBot() {
   try {
     const payload = await post("/api/telegram/start", {});
     renderTelegram(payload.telegram);
-    notice(payload.detail || "bot started");
+    notice(payload.detail || "Bot started");
   } catch (error) {
     notice(error.message, true);
     loadTelegram();
@@ -1349,7 +1501,7 @@ async function stopBot() {
   try {
     const { telegram } = await post("/api/telegram/stop", {});
     renderTelegram(telegram);
-    notice("bot stopped");
+    notice("Bot stopped");
   } catch (error) {
     notice(error.message, true);
   }
@@ -1361,7 +1513,7 @@ async function bindBot() {
   try {
     const payload = await post("/api/telegram/bind", { workspace_id });
     renderTelegram(payload.telegram);
-    notice("bot rebound - pairings kept");
+    notice("The bot now works on this project");
   } catch (error) {
     notice(error.message, true);
   }
@@ -1416,7 +1568,7 @@ async function pairDevice() {
     const slot = el("tg-code");
     slot.hidden = false;
     slot.textContent = pairing.code;
-    notice("send this code to the bot within 5 minutes");
+    notice("Send this code to the bot within 5 minutes");
   } catch (error) {
     notice(error.message, true);
   }
@@ -1426,7 +1578,7 @@ async function unpair(userId) {
   try {
     const { pairings } = await post(`/api/telegram/pairings/${userId}/unpair`, {});
     renderPairings(pairings);
-    notice("device unpaired");
+    notice("Device unpaired");
   } catch (error) {
     notice(error.message, true);
   }
@@ -1439,7 +1591,7 @@ async function saveTelegramToken() {
   try {
     await post("/api/telegram", { token });
     box.value = "";
-    notice("bot token saved for this installation");
+    notice("Bot token saved");
     loadTelegram();
   } catch (error) {
     notice(error.message, true);
@@ -1462,19 +1614,11 @@ async function loadLocks() {
 function renderLocks(locks) {
   const list = el("lock-list");
   list.replaceChildren();
-  if (!locks.leases.length) {
-    const empty = document.createElement("li");
-    empty.className = "empty";
-    empty.textContent = "nothing running";
-    list.append(empty);
-    return;
-  }
-  for (const lease of locks.leases) {
-    const row = document.createElement("li");
-    row.textContent = lease.is_machine_slot
-      ? `${lease.session_id} - ${lease.owner_surface}, pid ${lease.owner_pid}`
-      : `${shortPath(lease.workspace)} / ${lease.session_id} - ${lease.owner_surface}, pid ${lease.owner_pid}`;
-    list.append(row);
+  // The machine-wide slot is held by whichever chat below is running.
+  const runs = locks.leases.filter((lease) => !lease.is_machine_slot);
+  if (!runs.length) list.append(make("li", "note", "Nothing is running"));
+  for (const run of runs) {
+    list.append(make("li", "", make("span", "", `${shortPath(run.workspace)}, started from ${run.owner_surface}`)));
   }
 }
 
@@ -1487,233 +1631,262 @@ async function clearStaleLocks() {
   try {
     const locks = await post("/api/locks/clear-stale", {});
     renderLocks(locks);
-    notice(locks.released ? `released ${locks.released} stale lock(s)` : "no stale locks");
+    notice(locks.released ? `Cleared ${locks.released} stuck run${locks.released === 1 ? "" : "s"}` : "Nothing was stuck");
   } catch (error) {
     notice(error.message, true);
   }
 }
 
-/* --- responsive rail ----------------------------------------------------- */
+/* --- look --------------------------------------------------------------- */
 
-function narrowViewport() {
-  return window.matchMedia("(max-width: 959px)").matches;
+function renderTheme() {
+  const chosen = document.documentElement.dataset.theme || "system";
+  el("theme-buttons").replaceChildren(...[["system", "Same as computer"], ["light", "Light"], ["dark", "Dark"]]
+    .map(([look, label]) => choice(label, look === chosen, false, () => {
+      if (look === "system") delete document.documentElement.dataset.theme;
+      else document.documentElement.dataset.theme = look;
+      try { localStorage.setItem("shamsu-theme", look); } catch { /* It lasts until the page closes. */ }
+      renderTheme();
+    })));
 }
+
+/* --- sidebar on small screens -------------------------------------------- */
+
+const narrow = window.matchMedia("(max-width: 759px)");
 
 function toggleRail() {
   const app = el("app");
-  if (narrowViewport()) {
-    const isOpen = app.classList.toggle("rail-open");
-    app.classList.remove("rail-hidden");
-    el("rail-toggle").setAttribute("aria-expanded", String(isOpen));
-    return;
-  }
-  const isHidden = app.classList.toggle("rail-hidden");
-  app.classList.remove("rail-open");
-  el("rail-toggle").setAttribute("aria-expanded", String(!isHidden));
+  const open = narrow.matches ? app.classList.toggle("rail-open") : !app.classList.toggle("rail-hidden");
+  el("rail-toggle").setAttribute("aria-expanded", String(open));
+  // Not the search box: on a phone that would open the keyboard over the list.
+  if (open && narrow.matches) el("open-settings").focus({ preventScroll: true });
 }
 
 function closeMobileRail() {
-  if (!narrowViewport()) return;
+  if (!narrow.matches) return;
   el("app").classList.remove("rail-open");
   el("rail-toggle").setAttribute("aria-expanded", "false");
 }
 
-function normalizeRailForViewport() {
+function fitRail() {
   const app = el("app");
-  if (narrowViewport()) {
-    app.classList.remove("rail-hidden");
-    el("rail-toggle").setAttribute("aria-expanded", String(app.classList.contains("rail-open")));
-  } else {
-    app.classList.remove("rail-open");
-    el("rail-toggle").setAttribute("aria-expanded", String(!app.classList.contains("rail-hidden")));
+  app.classList.remove("rail-open");
+  el("rail-toggle").setAttribute("aria-expanded", String(!narrow.matches && !app.classList.contains("rail-hidden")));
+}
+
+/* --- where you are ------------------------------------------------------ */
+
+const draftKey = () => state.base || (state.workspace ? `new:${state.workspace.id}` : "");
+
+function beginSelection() {
+  if (draftKey()) state.drafts.set(draftKey(), el("prompt").value);
+  state.selectionEpoch += 1;
+  state.stream?.close(); state.stream = null;
+  state.turnId = ""; state.pendingNew = false;
+  el("queue-strip").replaceChildren(); el("queue-strip").hidden = true;
+  el("memory-used").hidden = true;
+  el("palette").hidden = true;
+  setRunning(false); updateJump();
+  return state.selectionEpoch;
+}
+
+function rememberLocation(project, session) {
+  const hash = new URLSearchParams({ project, ...(session ? { session } : {}) }).toString();
+  if (location.hash !== `#${hash}`) history.pushState({}, "", `#${hash}`);
+}
+
+async function restoreLocation() {
+  const params = new URLSearchParams(location.hash.slice(1));
+  closeView();
+  await openById(params.get("project"), params.get("session"), false);
+  if (params.get("view")) openView(params.get("view"), false);
+}
+
+/* --- service state ------------------------------------------------------ */
+
+function setConnection(message, bad = false) {
+  el("service-state").textContent = message;
+  el("service-state").dataset.state = bad ? "error" : "ready";
+}
+
+async function refreshRuntime() {
+  try {
+    const runtime = await api("/api/runtime"); state.runtime = runtime;
+    const downloading = runtime.model_download?.status === "downloading";
+    el("worker-state").textContent = runtime.worker === "busy" ? "Working on a task" : "Ready";
+    el("runtime-queue").textContent = String(runtime.queued);
+    el("banner").hidden = runtime.ready;
+    el("runtime-message").textContent = runtime.ready ? ""
+      : downloading ? `Downloading ${runtime.model}. You can close this page; it carries on.`
+      : runtime.model_connected ? `The model ${runtime.model} is not on this computer yet.`
+      : "Cannot reach Ollama, the program that runs the model. Start Ollama to begin.";
+    el("runtime-setup").hidden = !runtime.model_connected || downloading;
+    el("model-download").hidden = runtime.model_installed;
+    el("model-download").disabled = downloading || !runtime.model_connected;
+    el("model-download").textContent = downloading ? "Downloading" : `Download ${runtime.model}`;
+    el("model-download-status").textContent = runtime.model_download?.error || (downloading ? "The download carries on when you close this page." : "");
+    if (!state.stream || state.stream.readyState === EventSource.OPEN) setConnection("Connected");
+  } catch (error) { setConnection("Shamsu is not running", true); }
+}
+
+async function connectWorkbench() {
+  try {
+    await api("/api/health");
+    setConnection("Connected");
+    await loadWorkspaces();
+    await loadCommands();
+    el("prompt").disabled = false;
+    updateButtons();
+    if (location.hash) await restoreLocation();
+    if (!state.workspace) {
+      if (state.workspaces.length) selectWorkspace(state.workspaces[0], false);
+      else showNoProjects();
+    }
+    el("add-workspace").disabled = false;
+    if (el("connect-dialog").open) el("connect-dialog").close();
+    loadModels();
+    refreshGraphics();
+    await refreshRuntime(); await pollApprovals();
+  } catch (error) {
+    if (error.status === 401) { setConnection("Access token needed", true); if (!el("connect-dialog").open) el("connect-dialog").showModal(); }
+    else { setConnection("Shamsu is not running", true); notice(`Could not connect: ${error.message}. Reload to try again.`, true); }
+    throw error;
   }
 }
 
-/* --- boot --------------------------------------------------------------- */
+/* --- start -------------------------------------------------------------- */
 
-async function boot() {
-  state.token = resolveToken();
-
-  el("filter").addEventListener("input", applyFilter);
-  el("jump").addEventListener("click", () => scrollToBottom(false));
-  el("composer").addEventListener("submit", send);
-  el("rail-toggle").addEventListener("click", toggleRail);
-  el("rail-scrim").addEventListener("click", closeMobileRail);
-  el("prompt").addEventListener("input", () => {
-    autoGrow();
-    refreshPalette();
+function wire() {
+  const on = (id, event, action) => el(id).addEventListener(event, action);
+  on("jump", "click", () => scrollToBottom(false));
+  on("composer", "submit", send);
+  on("stop", "click", stopRun);
+  on("rail-toggle", "click", toggleRail);
+  on("rail-scrim", "click", closeMobileRail);
+  on("prompt", "input", () => { autoGrow(); refreshPalette(); updateButtons(); });
+  on("prompt", "keydown", onComposerKey);
+  on("new-thread", "click", () => startChat());
+  on("add-workspace", "click", () => addWorkspace(""));
+  on("open-settings", "click", openSettings);
+  on("runtime-setup", "click", () => openView("models"));
+  on("close-settings", "click", closeSettings);
+  on("drawer-scrim", "click", closeSettings);
+  on("toast-close", "click", () => { el("toast").hidden = true; });
+  on("tg-save", "click", saveTelegramToken);
+  on("model-pick", "change", (event) => saveModel(event.target.value));
+  on("model-quick", "change", (event) => saveModel(event.target.value));
+  on("model-download", "click", downloadModel);
+  on("tg-start", "click", startBot);
+  on("tg-stop", "click", stopBot);
+  on("tg-bind", "click", bindBot);
+  on("tg-test", "click", testBot);
+  on("tg-fix", "click", deleteWebhook);
+  on("tg-pair", "click", pairDevice);
+  on("ol-unload", "click", unloadModels);
+  on("lock-clear", "click", clearStaleLocks);
+  on("project-cancel", "click", () => el("project-dialog").close());
+  on("project-form", "submit", async (event) => {
+    event.preventDefault(); const submit = el("project-submit"); submit.disabled = true;
+    el("project-error").textContent = "";
+    try {
+      const { workspace } = await post("/api/workspaces", { path: el("project-path").value, create: el("project-create").checked });
+      await loadWorkspaces(); await openWorkspace(workspace); el("project-dialog").close();
+      el("project-form").reset();
+    } catch (error) { el("project-error").textContent = error.message; }
+    finally { submit.disabled = false; }
   });
-  el("prompt").addEventListener("keydown", onComposerKey);
-
-  el("new-thread").addEventListener("click", () => newThread(""));
-  el("add-workspace").addEventListener("click", () => addWorkspace(""));
-  el("open-settings").addEventListener("click", openSettings);
-  el("close-settings").addEventListener("click", closeSettings);
-  el("drawer-scrim").addEventListener("click", closeSettings);
-  el("tg-save").addEventListener("click", saveTelegramToken);
-  el("model-pick").addEventListener("change", saveModel);
-  el("tg-start").addEventListener("click", startBot);
-  el("tg-stop").addEventListener("click", stopBot);
-  el("tg-bind").addEventListener("click", bindBot);
-  el("tg-test").addEventListener("click", testBot);
-  el("tg-fix").addEventListener("click", deleteWebhook);
-  el("tg-pair").addEventListener("click", pairDevice);
-  el("ol-unload").addEventListener("click", unloadModels);
-  el("lock-clear").addEventListener("click", clearStaleLocks);
+  on("connect-form", "submit", async (event) => {
+    event.preventDefault(); state.token = el("access-token").value.trim(); sessionStorage.setItem("shamsu-token", state.token);
+    try { await connectWorkbench(); el("connect-error").textContent = ""; }
+    catch { el("connect-error").textContent = "Could not connect. Check the token and try again."; }
+  });
+  for (const button of document.querySelectorAll("[data-prompt]")) button.addEventListener("click", () => {
+    if (!state.workspace) { addWorkspace(""); return; }
+    fillPrompt(button.dataset.prompt);
+  });
+  on("scroller", "scroll", () => {
+    if (state.pendingNew && isAtBottom()) { state.pendingNew = false; updateJump(); }
+  });
   document.addEventListener("keydown", (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault(); openSearch(); return;
+    }
     if (event.key === "Tab" && !el("drawer").hidden) {
       const fields = [...el("drawer-panel").querySelectorAll('button, input, select, textarea, a[href], [tabindex="0"]')].filter((node) => !node.disabled && node.offsetParent !== null);
       const first = fields[0], last = fields[fields.length - 1];
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     }
-    if (event.key !== "Escape") return;
-    setInspector(false);
+    if (event.key !== "Escape" || document.querySelector("dialog[open]")) return;
     if (!el("drawer").hidden) closeSettings();
+    else if (panel.open && !roomForBoth.matches && !el("app").classList.contains("rail-open")) closePanel();
     closeMobileRail();
   });
-  window.addEventListener("resize", normalizeRailForViewport);
-  el("scroller").addEventListener("scroll", () => {
-    if (isAtBottom() && state.pendingNew) {
-      state.pendingNew = 0;
-      updateJump();
-    }
-  });
-  normalizeRailForViewport();
+  narrow.addEventListener("change", fitRail);
+  window.addEventListener("popstate", restoreLocation);
+}
 
-  wireWorkbench();
+async function boot() {
+  state.token = resolveToken();
+  fitRail();
+  wire();
+  wirePanel();
+  wireViews();
   await connectWorkbench();
   setInterval(refreshQueue, QUEUE_POLL_MS);
   setInterval(pollApprovals, APPROVAL_POLL_MS);
   setInterval(refreshRuntime, 10000);
+  setInterval(tickTurn, 1000);
 }
 
+/* --- answers ------------------------------------------------------------ */
 
-function beginSelection() {
-  if (state.base) state.drafts.set(state.base, el("prompt").value);
-  state.selectionEpoch += 1;
-  state.stream?.close(); state.stream = null;
-  state.turnId = ""; state.pendingNew = 0;
-  el("queue-strip").replaceChildren(); el("queue-strip").hidden = true;
-  setRunning(false); updateJump();
-  return state.selectionEpoch;
-}
-function rememberLocation(project, session) {
-  const hash = new URLSearchParams({ project, ...(session ? { session } : {}) }).toString();
-  if (location.hash !== `#${hash}`) history.pushState({}, "", `#${hash}`);
-}
-async function restoreLocation() {
-  const params = new URLSearchParams(location.hash.slice(1));
-  const project = state.workspaces?.find((item) => item.id === params.get("project"));
-  if (!project) return;
-  const session = params.get("session");
-  if (!session) { selectWorkspace(project, false); return; }
-  try {
-    const payload = await api(`/api/workspaces/${project.id}/sessions`);
-    const found = payload.sessions.find((item) => item.session_id === session);
-    if (found) await openSession(found, project, false);
-    else selectWorkspace(project, false);
-  } catch (error) { notice(error.message, true); }
-}
-function setConnection(message, bad = false) {
-  el("service-state").textContent = message;
-  el("service-state").dataset.state = bad ? "error" : "ready";
-}
-function setInspector(open) {
-  el("app").classList.toggle("inspector-open", open);
-  el("inspector-toggle").setAttribute("aria-expanded", String(open));
-}
-async function refreshRuntime() {
-  try {
-    const runtime = await api("/api/runtime"); state.runtime = runtime;
-    el("project-create").disabled = !runtime.workspace_root;
-    el("worker-state").textContent = runtime.worker === "busy" ? "Working on a task" : "Ready for tasks";
-    el("runtime-model").textContent = runtime.model;
-    el("runtime-queue").textContent = String(runtime.queued);
-    el("rail-model").textContent = runtime.model;
-    const downloading = runtime.model_download?.status === "downloading";
-    const message = downloading ? "Downloading the configured model" : runtime.ready ? "Ready to work independently" : runtime.model_connected ? "Download a model to start coding" : "Model service unavailable";
-    el("runtime-message").textContent = message;
-    el("runtime-message").dataset.state = runtime.ready || downloading ? "ready" : "error";
-    el("runtime-setup").hidden = runtime.ready;
-    el("model-download").disabled = downloading || !runtime.model_connected;
-    el("model-download").textContent = downloading ? "Downloading model" : "Download configured model";
-    el("model-download-status").textContent = runtime.model_download?.error || (downloading ? "The download continues when you close this page." : runtime.model_installed ? "Configured model is installed." : "Downloads model weights to the service's persistent storage.");
-    if (!state.stream || state.stream.readyState === EventSource.OPEN) setConnection("Service connected");
-  } catch (error) { setConnection("Service unavailable", true); }
-}
-async function connectWorkbench() {
-  try {
-    const health = await api("/api/health");
-    el("rail-model").textContent = health.model || "No model configured";
-    setConnection("Service connected");
-    await loadWorkspaces();
-    await loadCommands();
-    el("prompt").disabled = false; el("send").disabled = false;
-    el("new-thread").hidden = !state.workspaces.length;
-    if (location.hash) await restoreLocation();
-    if (!state.workspace && state.workspaces.length) selectWorkspace(state.workspaces[0], false);
-    await refreshRuntime(); await pollApprovals();
-    el("add-workspace").disabled = false;
-    if (el("connect-dialog").open) el("connect-dialog").close();
-  } catch (error) {
-    if (error.status === 401) { setConnection("Access token required", true); if (!el("connect-dialog").open) el("connect-dialog").showModal(); }
-    else { setConnection("Service unavailable", true); notice(`Could not connect: ${error.message}. Reload to retry.`, true); }
-    throw error;
+function codeBlock() {
+  const code = make("code");
+  const box = make("div", "code", make("pre", "", code));
+  // Browsers only offer the clipboard on this computer or over HTTPS.
+  if (navigator.clipboard) {
+    const copy = make("button", "icon-btn copy", icon("copy"));
+    copy.title = copy.ariaLabel = "Copy code";
+    copy.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(code.textContent); notice("Copied"); }
+      catch { notice("Could not copy. Select the text instead.", true); }
+    });
+    box.append(copy);
   }
+  return [box, code];
 }
-function wireWorkbench() {
-  el("inspector-toggle").addEventListener("click", () => setInspector(!el("app").classList.contains("inspector-open")));
-  el("close-inspector").addEventListener("click", () => setInspector(false));
-  el("runtime-setup").addEventListener("click", openSettings);
-  el("project-cancel").addEventListener("click", () => el("project-dialog").close());
-  el("project-form").addEventListener("submit", async (event) => {
-    event.preventDefault(); const submit = el("project-submit"); submit.disabled = true;
-    el("project-error").textContent = "";
-    try {
-      const { workspace } = await post("/api/workspaces", { path: el("project-path").value, create: el("project-create").checked });
-      await loadWorkspaces(); await openWorkspace(workspace); el("project-dialog").close();
-    } catch (error) { el("project-error").textContent = error.message; }
-    finally { submit.disabled = false; }
-  });
-  el("connect-form").addEventListener("submit", async (event) => {
-    event.preventDefault(); state.token = el("access-token").value.trim(); sessionStorage.setItem("shamsu-token", state.token);
-    try { await connectWorkbench(); el("connect-error").textContent = ""; }
-    catch (error) { el("connect-error").textContent = "Could not connect. Check the token and try again."; }
-  });
-  el("model-download").addEventListener("click", async () => {
-    el("model-download").disabled = true;
-    try { await post("/api/runtime/model"); await refreshRuntime(); }
-    catch (error) { el("model-download-status").textContent = error.message; el("model-download").disabled = false; }
-  });
-  for (const button of document.querySelectorAll("[data-prompt]")) button.addEventListener("click", () => {
-    el("prompt").value = button.dataset.prompt;
-    if (!state.workspace) addWorkspace(""); else el("prompt").focus();
-  });
-  window.addEventListener("popstate", restoreLocation);
-}
+
 function renderMarkdown(container, text) {
   let code = null, list = null;
   const inline = (target, value) => {
     for (const part of value.split(/(`[^`]+`|\*\*[^*]+\*\*)/g)) {
-      if (part.startsWith("`") && part.endsWith("`")) { const node = document.createElement("code"); node.textContent = part.slice(1, -1); target.append(node); }
-      else if (part.startsWith("**") && part.endsWith("**")) { const node = document.createElement("strong"); node.textContent = part.slice(2, -2); target.append(node); }
-      else target.append(document.createTextNode(part));
+      if (part.startsWith("`") && part.endsWith("`") && part.length > 2) target.append(make("code", "", part.slice(1, -1)));
+      else if (part.startsWith("**") && part.endsWith("**") && part.length > 4) target.append(make("strong", "", part.slice(2, -2)));
+      else target.append(part);
     }
   };
   for (const line of text.split("\n")) {
     if (line.trim().startsWith("```")) {
       if (code) code = null;
-      else { const pre = document.createElement("pre"); code = document.createElement("code"); pre.append(code); container.append(pre); }
+      else { const [box, inner] = codeBlock(); code = inner; container.append(box); }
       list = null; continue;
     }
-    if (code) { code.append(document.createTextNode(line + "\n")); continue; }
-    const bullet = line.match(/^\s*[-*]\s+(.+)/);
-    if (bullet) { if (!list) { list = document.createElement("ul"); container.append(list); } const li = document.createElement("li"); inline(li, bullet[1]); list.append(li); continue; }
+    if (code) { code.append(line + "\n"); continue; }
+    const item = line.match(/^\s*(?:[-*]|(\d+)[.)])\s+(.+)/);
+    if (item) {
+      const kind = item[1] ? "OL" : "UL";
+      if (list?.tagName !== kind) {
+        list = make(kind.toLowerCase());
+        if (item[1]) list.start = Number(item[1]);
+        container.append(list);
+      }
+      const row = make("li"); inline(row, item[2]); list.append(row); continue;
+    }
+    if (!line.trim()) continue; // a blank line inside a list does not end it
     list = null;
-    if (!line.trim()) continue;
     const heading = line.match(/^#{1,4}\s+(.+)/);
-    const node = document.createElement(heading ? "h3" : "p"); inline(node, heading ? heading[1] : line); container.append(node);
+    const node = make(heading ? "h3" : "p"); inline(node, heading ? heading[1] : line); container.append(node);
   }
 }
 

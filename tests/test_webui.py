@@ -13,7 +13,9 @@ than one that admits it has none - so the write routes answer 501 and say why.
 """
 from __future__ import annotations
 
+import http.server
 import json
+import socket
 import threading
 import time
 import urllib.error
@@ -26,7 +28,7 @@ from shamsu.runtime.turn_stream import TurnEvent, TurnStream
 from shamsu.session.manager import SessionManager
 from shamsu.runtime import workspaces as registry
 from shamsu.webui import api
-from shamsu.webui.server import WebPortal
+from shamsu.webui.server import WebPortal, _QuietHTTPServer
 
 
 @pytest.fixture
@@ -707,7 +709,6 @@ class _SlowClient:
 def chat_portal(tmp_path, monkeypatch):
     """A portal wired to its own control store and a scripted model."""
     monkeypatch.setenv("SHAMSU_HOME", str(tmp_path / "home"))
-    monkeypatch.delenv("SHAMSU_LEGACY_ROUTING", raising=False)
     from shamsu.control.runner import QueuedRunner
     from shamsu.control.store import ControlStore
 
@@ -745,6 +746,45 @@ def test_a_prompt_sent_from_the_browser_runs_the_agent(chat_portal):
 
     messages = _json(portal, f"{base}/messages")["messages"]
     assert any("pause menu" in item["content"] for item in messages)
+
+
+def test_a_new_chat_is_named_after_its_first_message(chat_portal):
+    """Every chat started here stayed "Untitled Session" for ever."""
+    portal, _session, _client, _store, runner = chat_portal
+    sessions = f"/api/workspaces/{_wsid(portal)}/sessions"
+    created = _post(portal, sessions, {"title": ""})[1]["session"]["session_id"]
+    named = _post(portal, sessions, {"title": "my own name"})[1]["session"]["session_id"]
+    for session_id in (created, named):
+        _post(portal, f"{sessions}/{session_id}/prompt", {"text": "what does the pause menu do?\n\nLong details."})
+
+    def titles():
+        return {item["session_id"]: item["title"] for item in _json(portal, sessions)["sessions"]}
+
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline and (runner.busy() or "Untitled" in titles()[created]):
+        time.sleep(0.05)
+    assert titles()[created] == "What does the pause menu do?"
+    assert titles()[named] == "my own name"
+
+
+def test_the_sidebar_is_told_which_chats_are_running(chat_portal):
+    portal, session_id, _client, store, _runner = chat_portal
+    assert _json(portal, "/api/approvals")["running"] == []
+
+    assert store.acquire_lease(portal.workspace, session_id, "cli")
+    store.raise_approval(workspace=portal.workspace, session_id=session_id)
+    payload = _json(portal, "/api/approvals")
+    assert payload["running"] == [{"workspace_id": _wsid(portal), "session_id": session_id}]
+    assert payload["approvals"][0]["workspace_id"] == _wsid(portal)
+
+
+def test_every_tool_has_plain_words_on_the_page():
+    """A new tool without them would show up as "Used some_tool_name"."""
+    from shamsu.agents.simple_chat import SIMPLE_TOOLS
+
+    source = Path("shamsu/webui/static/app.js").read_text(encoding="utf-8")
+    table = source[source.index("const STEP_WORDS") : source.index("function newTurn")]
+    assert [name for name in sorted(SIMPLE_TOOLS) if f"\n  {name}: [" not in table] == []
 
 
 def test_a_second_prompt_queues_and_is_visible(chat_portal):
@@ -807,6 +847,19 @@ def test_a_prompt_is_refused_when_the_token_is_demanded(chat_portal, monkeypatch
     with pytest.raises(urllib.error.HTTPError) as caught:
         _post(portal, f"{base}/prompt", {"text": "hi"}, token=None)
     assert caught.value.code == 401
+
+
+def test_a_refusal_always_reaches_the_page(chat_portal, monkeypatch):
+    """Refusing without reading the body reset the connection now and then."""
+    from shamsu.webui.server import TOKEN_ENV
+
+    portal, session_id, _client, _store, _runner = chat_portal
+    monkeypatch.setenv(TOKEN_ENV, "1")
+    base = f"/api/workspaces/{_wsid(portal)}/sessions/{session_id}"
+    for _ in range(40):
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            _post(portal, f"{base}/prompt", {"text": "x" * 20_000}, token=None)
+        assert caught.value.code == 401
 
 
 def test_a_prompt_from_a_foreign_origin_is_refused(chat_portal):
@@ -1012,3 +1065,51 @@ def test_client_selects_an_added_workspace_before_new_thread():
     assert "const workspace = state.workspace || state.workspaces[0];" in new_thread
     assert "const freshWorkspace = state.workspaces.find" in new_thread
     assert "await openSession(session, freshWorkspace);" in new_thread
+
+
+def test_a_page_load_is_not_refused_while_the_server_is_busy() -> None:
+    """Twelve connections arrive before the server gets round to any of them."""
+    answers: list[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *_args) -> None:
+            pass
+
+    server = _QuietHTTPServer(("127.0.0.1", 0), Handler)
+
+    def load() -> None:
+        try:
+            with socket.create_connection(server.server_address, timeout=10) as client:
+                client.sendall(b"GET / HTTP/1.1\r\n\r\n")
+                answers.append("ok" if b"200" in client.recv(100) else "empty")
+        except OSError as exc:
+            answers.append(type(exc).__name__)
+
+    clients = [threading.Thread(target=load) for _ in range(12)]
+    for client in clients:
+        client.start()
+    time.sleep(3)  # Windows gives up on a refused connection after about two.
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        for client in clients:
+            client.join(timeout=20)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert answers == ["ok"] * 12
+
+
+def test_starting_the_web_page_looks_up_no_network_name(monkeypatch) -> None:
+    def lookup(*_args):
+        raise AssertionError("a slow name lookup would hold up the page")
+
+    monkeypatch.setattr(socket, "getfqdn", lookup)
+    server = _QuietHTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)
+    server.server_close()
+
+    assert server.server_port == server.server_address[1] != 0

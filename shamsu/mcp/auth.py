@@ -121,7 +121,7 @@ class OAuthCallbackServer:
                 break
             except queue.Empty:
                 if time.monotonic() >= deadline:
-                    raise TimeoutError("Timed out waiting for the MCP OAuth browser callback.")
+                    raise TimeoutError("Timed out waiting for the MCP OAuth browser callback.") from None
                 await asyncio.sleep(0.1)
         if isinstance(value, Exception):
             raise value

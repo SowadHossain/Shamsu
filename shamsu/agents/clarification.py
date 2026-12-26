@@ -15,31 +15,13 @@ testable without a live model or console.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 AFFIRMATIVE = {"yes", "y", "yeah", "yep", "sure", "ok", "okay", "do it", "go", "go ahead", "proceed", "confirm"}
 NEGATIVE = {"no", "n", "nope", "nah", "don't", "dont", "stop"}
 CANCEL = {"cancel", "abort", "never mind", "nevermind", "forget it", "skip"}
 CONTINUE = {"continue", "keep going", "carry on", "next", "resume"}
-
-
-@dataclass
-class ClarificationNeed:
-    needed: bool
-    question: str = ""
-    options: list[dict[str, str]] = field(default_factory=list)
-    reason: str = ""
-    context: dict[str, Any] = field(default_factory=dict)
-
-    def to_pending(self, created_from_prompt: str = "", allow_free_text: bool = True) -> dict[str, Any]:
-        return build_pending_question(
-            self.question,
-            self.options,
-            context={**self.context, "reason": self.reason} if self.reason else self.context,
-            created_from_prompt=created_from_prompt,
-            allow_free_text=allow_free_text,
-        )
 
 
 @dataclass
@@ -67,31 +49,6 @@ def build_pending_question(
         "created_from_prompt": created_from_prompt,
         "awaiting": "user_input",
     }
-
-
-def need_for_file_candidates(path: str, candidates: list[str], reason: str = "") -> ClarificationNeed:
-    """Multiple files match a missing path - ask which one to use."""
-    return ClarificationNeed(
-        needed=True,
-        question=f"I found multiple candidates for {path}. Which one should I use?",
-        options=[{"label": candidate, "description": ""} for candidate in candidates],
-        reason=reason or "ambiguous_file_path",
-        context={"requested_path": path, "candidates": candidates},
-    )
-
-
-def format_question(pending: dict[str, Any]) -> str:
-    """Render a pending question as user-facing text with numbered options."""
-    lines = [str(pending.get("question", "")).strip() or "I need more information to continue."]
-    options = pending.get("options") or []
-    for index, option in enumerate(options, start=1):
-        label = str(option.get("label", "")).strip()
-        description = str(option.get("description", "")).strip()
-        suffix = f" - {description}" if description else ""
-        lines.append(f"{index}. {label}{suffix}")
-    if options and pending.get("allow_free_text", True):
-        lines.append("(Reply with a number, or type your own answer.)")
-    return "\n".join(lines)
 
 
 def classify_reply(reply: str) -> str:

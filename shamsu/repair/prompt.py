@@ -129,13 +129,6 @@ _NEUTRALIZE = {
 }
 
 
-def contains_unverified_success_claim(message: str, verifier_exit_code: int) -> bool:
-    """True if `message` asserts success while the verifier did NOT exit 0."""
-    if verifier_exit_code == 0:
-        return False
-    return bool(_FORBIDDEN_RE.search(message or ""))
-
-
 def enforce_final_response(message: str, verifier_exit_code: int) -> str:
     """The final human-facing message may only claim success when the verifier
     exited 0. Otherwise, forbidden success words are neutralized so SHAMSU can

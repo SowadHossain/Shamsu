@@ -217,6 +217,20 @@ def test_contract_normalizes_absolute_workspace_target_to_relative_path(tmp_path
     assert contract.scoped_read_only is True
 
 
+@pytest.mark.parametrize(
+    ("text", "token"),
+    [
+        ("Create /home/me/app/notes.txt now", "/home/me/app/notes.txt"),
+        ("Create (/srv/a.py)", "/srv/a.py"),
+        ("Create src/calc.py", "src/calc.py"),
+        ("Create ./src/calc.py", "src/calc.py"),
+        ("See https://example.com/app/main.js", "example.com/app/main.js"),
+    ],
+)
+def test_a_leading_slash_is_part_of_a_path_only_where_it_starts_one(text: str, token: str):
+    assert run_contract._FILE_TOKEN_RE.search(text).group(0) == token
+
+
 def test_contract_derives_an_explicitly_requested_python_function(tmp_path: Path):
     contract = run_contract.derive(
         "add a subtract(a,b) function to src/calculator.py",

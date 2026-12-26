@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import io
 import warnings
 
 import pytest
@@ -85,10 +86,10 @@ def test_n_and_nonsense_still_deny(monkeypatch):
     import shamsu.safety.approval as approval
 
     for answer in ("n", "no", "q", ""):
-        monkeypatch.setattr(approval, "_read_approval_answer", lambda *a, **k: answer)
-        approved, _ = ask_approval_menu(
-            _request(), console=Console(file=open("nul", "w"))
+        monkeypatch.setattr(
+            approval, "_read_approval_answer", lambda *a, answer=answer, **k: answer
         )
+        approved, _ = ask_approval_menu(_request(), console=Console(file=io.StringIO()))
         assert approved is False, answer
 
 

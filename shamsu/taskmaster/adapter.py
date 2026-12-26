@@ -89,9 +89,6 @@ class TaskmasterAdapter:
     def config_path(self, workspace: Path) -> Path:
         return Path(workspace).resolve() / ".taskmaster" / "config.json"
 
-    def tasks_path(self, workspace: Path) -> Path:
-        return Path(workspace).resolve() / ".taskmaster" / "tasks" / "tasks.json"
-
     def is_initialized(self, workspace: Path) -> bool:
         return self.config_path(workspace).exists()
 

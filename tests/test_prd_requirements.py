@@ -3,17 +3,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from shamsu.action_ledger.context import clear_current_run, set_current_run
-from shamsu.action_ledger.ledger import start_run
-from shamsu.cli import repl
 from shamsu.prd.contract import extract_contract
 from shamsu.prd.parser import parse_prd_text
-from shamsu.prd.project import build_project_spec
 from shamsu.prd.requirements import (
     MAX_REQUIREMENTS_PER_MILESTONE,
     compile_prd_execution_artifacts,
     compile_requirement_ledger,
-    render_requirement_summary,
     save_prd_execution_artifacts,
 )
 
@@ -32,22 +27,6 @@ def test_compile_requirement_ledger_assigns_stable_ids_and_milestones():
     assert all(record.milestone_id for record in ledger.requirements if record.scope == "in")
     assert any(record.implementing_files for record in ledger.requirements)
     assert any(milestone.active_skills for milestone in ledger.milestones)
-
-
-def test_requirement_summary_is_compact_and_auditable():
-    contract = extract_contract(
-        parse_prd_text(
-            "# Demo\n\n## Features\n- Search tasks\n\n## Acceptance\n- `npm test` exits 0.\n",
-            markdown=True,
-        )
-    )
-    ledger = compile_requirement_ledger(contract)
-
-    summary = render_requirement_summary(ledger)
-
-    assert "Requirement ledger: Demo" in summary
-    assert "FEAT-001" in summary
-    assert "ACC-001" in summary
 
 
 def test_requirement_ledger_includes_cross_cutting_project_contract():
@@ -146,27 +125,6 @@ def test_architecture_artifact_declares_component_ownership_and_react_authoring(
         "backend",
         "database",
     }
-
-
-def test_prd_contract_logging_writes_requirement_artifact(tmp_path: Path):
-    prd = tmp_path / "PRD.md"
-    prd.write_text(
-        "# Demo\n\n## Features\n- Search tasks\n\n## Acceptance\n- `npm test` exits 0.\n",
-        encoding="utf-8",
-    )
-    project = build_project_spec(parse_prd_text(prd.read_text(encoding="utf-8"), markdown=True))
-    ledger = start_run(tmp_path, "build from PRD")
-    set_current_run(ledger)
-    try:
-        repl._log_prd_contract_summary(project)
-    finally:
-        clear_current_run()
-
-    path = ledger.run_dir / "prd-requirements.json"
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    assert payload["schema_version"] == 1
-    assert any(record["id"] == "ACC-001" for record in payload["requirements"])
-    assert "prd_requirement_ledger_compiled" in ledger.events_path.read_text(encoding="utf-8")
 
 
 def test_prd_execution_artifacts_are_written_as_separate_files(tmp_path: Path):

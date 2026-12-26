@@ -8,6 +8,9 @@ not a one-time Day 1 task.
 from __future__ import annotations
 
 import re
+import sys
+from collections.abc import Callable
+
 from shamsu.types import CommandRisk
 
 SAFE_COMMANDS = {
@@ -94,20 +97,102 @@ _SHELL_WRITE_RE = re.compile(
 )
 
 
+# Code passed on the command line (`python -c`, `node -e`, `... | python`). What
+# it does cannot be read off the command, so a read-only request refuses it
+# rather than guessing. Running a file or a test suite is still allowed.
+_INLINE_CODE_RE = re.compile(
+    r"\b(?:python[\d.]*|py|node|deno|bun|ruby|perl|php)(?:\.exe)?\"?"
+    r"(?:\s+-(?!-)[\w.=]*)*?\s+(?:-[a-z]*[ce]|-r|-p|--eval|--print|eval|-)(?=[\s\"']|$)"
+    r"|\b(?:powershell|pwsh)(?:\.exe)?\b"
+    r"|\b(?:bash|sh|zsh|cmd)(?:\.exe)?\s+[-/][a-z]*[ck]\b"
+    r"|\|\s*(?:python[\d.]*|py|node|ruby|perl|php|bash|sh|cmd)(?:\.exe)?\s*(?:$|[&|;])",
+    re.IGNORECASE,
+)
+
+
 def command_may_write_workspace(command: str) -> bool:
-    """Return True when shell syntax visibly writes files or directories."""
-    return bool(_SHELL_WRITE_RE.search(command or ""))
+    """Whether a read-only request should refuse *command*.
+
+    True when it visibly writes, or when it carries inline code that could.
+    """
+    text = command or ""
+    return bool(_SHELL_WRITE_RE.search(text) or _INLINE_CODE_RE.search(text))
+
+
+# Redirections that only merge or discard output.
+_HARMLESS_REDIRECT_RE = re.compile(
+    r"(?:2>&1|1>&2|(?:[12&])?>\s*(?:/dev/null|nul)(?=$|[\s&|;]))", re.IGNORECASE
+)
+
+
+def split_shell_command(command: str, *, windows: bool | None = None) -> list[str] | None:
+    """The separate commands in one shell line, or None when that is unclear.
+
+    An allowlist that only looks at how a line STARTS approves whatever follows
+    `&`. None means "ask": substitutions, escapes, unbalanced quotes and
+    redirections to a file are never worth guessing about.
+    """
+    windows = sys.platform == "win32" if windows is None else windows
+    text = _HARMLESS_REDIRECT_RE.sub(" ", command or "").strip()
+    pieces: list[str] = []
+    current: list[str] = []
+    quote = ""
+    for index, char in enumerate(text):
+        if char == "`" or text.startswith("$(", index):
+            return None
+        # `^` escapes in cmd.exe and `\\` before a quote or operator does in sh.
+        if char == "^" and windows:
+            return None
+        if char == "\\" and text[index + 1 : index + 2] in {'"', "'", "&", "|", ";", "\n"}:
+            return None
+        if quote:
+            quote = "" if char == quote else quote
+            current.append(char)
+            continue
+        # cmd.exe does not treat single quotes as quotes.
+        if char == '"' or (char == "'" and not windows):
+            quote = char
+            current.append(char)
+        elif char in "<>()":
+            return None
+        elif char in "&|;\r\n":
+            pieces.append("".join(current).strip())
+            current = []
+        else:
+            current.append(char)
+    if quote:
+        return None
+    pieces.append("".join(current).strip())
+    return [piece for piece in pieces if piece] or None
+
+
+# Read-only programs with an option that writes, deletes or runs something.
+_WRITING_OPTION_RE = re.compile(
+    r"\s(?:-delete|-exec(?:dir)?|-ok(?:dir)?|-fprint\w*|-fls|--output(?:=|\s)|--ext-diff)",
+    re.IGNORECASE,
+)
+
+
+def every_command_is(command: str, safe: Callable[[str], bool]) -> bool:
+    """Whether *safe* holds for each separate command in a shell line."""
+    pieces = split_shell_command(command)
+    return pieces is not None and all(
+        safe(piece) and not _WRITING_OPTION_RE.search(piece) for piece in pieces
+    )
+
+
+def _starts_with(command: str, prefixes: set[str]) -> bool:
+    return any(command == prefix or command.startswith(prefix + " ") for prefix in prefixes)
 
 
 def classify_command(cmd: str) -> CommandRisk:
     for pattern in BLOCKED_PATTERNS:
         if re.search(pattern, cmd, re.IGNORECASE):
             return CommandRisk.BLOCKED
-    normalized = _classification_view(cmd)
-    if any(normalized.startswith(safe) for safe in SAFE_COMMANDS):
+    if every_command_is(
+        cmd, lambda piece: _starts_with(_classification_view(piece), SAFE_COMMANDS)
+    ):
         return CommandRisk.SAFE
-    if any(normalized.startswith(medium) for medium in MEDIUM_COMMANDS):
-        return CommandRisk.MEDIUM
     return CommandRisk.MEDIUM  # unknown commands default to requiring approval
 
 

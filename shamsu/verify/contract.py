@@ -37,8 +37,12 @@ from shamsu.safety import read_only
 # sentence in it" otherwise yields a requested file called `workspace.Put`, and
 # the contract then fails a perfectly good run because a phantom file was never
 # written. Real extensions do not look like that; sentence boundaries do.
+#
+# A leading `/` is kept when it starts the token: without it `/home/me/app/a.py`
+# read as a path relative to the workspace. Not after `:`, `/`, `.` or `~`,
+# which are the middle of a URL, a relative path or a home path.
 _FILE_TOKEN_RE = re.compile(
-    r"(?:[A-Za-z]:[\\/])?[\w][\w./\\-]*\.(?:[a-z0-9_]{1,12}|[A-Z0-9_]{1,12})\b"
+    r"(?:[A-Za-z]:[\\/]|(?<![\w:/\\.~-])/)?[\w][\w./\\-]*\.(?:[a-z0-9_]{1,12}|[A-Z0-9_]{1,12})\b"
 )
 _NON_PATH_FILE_TOKENS = {
     "bun.js",

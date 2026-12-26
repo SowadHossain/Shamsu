@@ -12,8 +12,12 @@ import signal
 import subprocess
 import sys
 import time
+import threading
 from collections.abc import Callable
+from contextvars import ContextVar
 from pathlib import Path
+
+import psutil
 
 from shamsu.action_ledger.ledger import ActionLedger
 from shamsu.diagnostics.digest import DiagnosticDigest
@@ -32,6 +36,12 @@ from shamsu.runtime.timeouts import TimeoutConfig
 from shamsu.types import ApprovalRequest, CommandRisk, TestRunResult
 
 BLOCKED_EXIT_CODE = 126
+STOPPED_EXIT_CODE = 130
+
+#: Set by whoever owns the turn. A command runs on a worker thread, where
+#: cancelling the turn cannot reach it; this can.
+STOP_EVENT: ContextVar[threading.Event | None] = ContextVar("shamsu_stop_event", default=None)
+_STOP_POLL_SECONDS = 0.2
 DENIED_EXIT_CODE = 125
 TIMEOUT_EXIT_CODE = 124
 WORKSPACE_EXIT_CODE = 127
@@ -125,10 +135,10 @@ def _split_output_filter(command: str):
             return command, None
         if kind == "head":
             count = int(match.group(1))
-            return head, lambda out: chr(10).join(out.splitlines()[:count])
+            return head, lambda out, count=count: chr(10).join(out.splitlines()[:count])
         if kind == "tail":
             count = int(match.group(1))
-            return head, lambda out: chr(10).join(out.splitlines()[-count:])
+            return head, lambda out, count=count: chr(10).join(out.splitlines()[-count:])
         if kind == "wc":
             return head, lambda out: str(len(out.splitlines()))
         raw = match.group("pattern")
@@ -146,7 +156,7 @@ def _split_output_filter(command: str):
                 re.escape(raw), re.IGNORECASE if insensitive else 0
             )
 
-        def _grep(out: str) -> str:
+        def _grep(out: str, needle: re.Pattern[str] = needle, invert: bool = invert) -> str:
             kept = [
                 line
                 for line in out.splitlines()
@@ -283,6 +293,21 @@ def _kill_process_tree(process: "subprocess.Popen") -> None:
         process.kill()
 
 
+def _communicate(process: "subprocess.Popen", timeout_seconds: float) -> tuple[str, str]:
+    """`communicate`, also ending the process when the turn is stopped."""
+    stop = STOP_EVENT.get()
+    if stop is None:
+        return process.communicate(timeout=timeout_seconds)
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        left = deadline - time.monotonic()
+        try:
+            return process.communicate(timeout=max(0.0, min(_STOP_POLL_SECONDS, left)))
+        except subprocess.TimeoutExpired:
+            if stop.is_set() or left <= _STOP_POLL_SECONDS:
+                raise
+
+
 def _run_command_bounded(
     command: str,
     cwd: "Path",
@@ -311,7 +336,7 @@ def _run_command_bounded(
 
     process = subprocess.Popen(command, **popen_kwargs)
     try:
-        stdout, stderr = process.communicate(timeout=timeout_seconds)
+        stdout, stderr = _communicate(process, timeout_seconds)
     except subprocess.TimeoutExpired:
         _kill_process_tree(process)
         try:
@@ -327,7 +352,12 @@ def _run_command_bounded(
             # blocked inside read() waits on that thread's lock, which is the
             # very hang being escaped (measured: 120s instead of 7.5s).
             stdout, stderr = "", ""
-        raise subprocess.TimeoutExpired(command, timeout_seconds, output=stdout, stderr=stderr)
+        stop = STOP_EVENT.get()
+        if stop is not None and stop.is_set():
+            return subprocess.CompletedProcess(
+                command, STOPPED_EXIT_CODE, stdout, f"{stderr}Stopped by the user."
+            )
+        raise subprocess.TimeoutExpired(command, timeout_seconds, output=stdout, stderr=stderr) from None
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
@@ -458,7 +488,10 @@ def pid_alive(pid: int) -> bool:
             )
             return str(pid) in (completed.stdout or "")
         os.kill(pid, 0)
-    except ProcessLookupError:
+        # A child that exited and was never waited for still answers signal 0,
+        # so a stopped server read as running for the rest of the session.
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except (ProcessLookupError, psutil.NoSuchProcess):
         return False
     except PermissionError:
         return True
@@ -1006,6 +1039,8 @@ class CommandRunner(ICommandRunner):
             self.last_error_packet = packet if packet.actionable else None
             if packet.actionable:
                 self.diagnostics_workspace.save_packet(packet.to_dict())
+            elif exit_code == 0:
+                self.diagnostics_workspace.note_success(command)
             if self.session_logger:
                 self.session_logger.log(
                     "diagnostics.packet",

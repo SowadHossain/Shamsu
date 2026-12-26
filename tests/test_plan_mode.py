@@ -10,15 +10,11 @@ import pytest
 from rich.console import Console
 
 from shamsu.agents.plan_mode import PlanningWorkflow
-from shamsu.plans.store import list_plan_ids, new_plan_id, parse_plan_steps, write_plan
+from shamsu.plans.store import parse_plan_steps
 
 
 def _console() -> Console:
     return Console(file=io.StringIO(), force_terminal=False)
-
-
-async def _noop_verify(*args, **kwargs):  # noqa: ANN002, ANN003
-    return None
 
 
 # --- plan file parsing --------------------------------------------------------
@@ -39,47 +35,9 @@ def test_parse_plan_steps_empty_when_no_steps_section():
 
 # --- plan generation ----------------------------------------------------------
 
-class _StubLLM:
-    def __init__(self, payload: dict) -> None:
-        self.payload = payload
-
-    async def generate_structured(self, role, system, prompt, schema, **kwargs):
-        return json.dumps(self.payload)
-
-
 class _StubMemory:
     def render_relevant(self, *args, **kwargs):
         return ""
-
-
-@pytest.mark.asyncio
-async def test_planning_workflow_writes_file_and_returns_steps(tmp_path: Path):
-    payload = {
-        "title": "Add dark mode",
-        "context": "toggle lives in settings",
-        "files": ["settings.html", "settings.js"],
-        "steps": [
-            {"description": "Add a toggle button", "target_file": "settings.html"},
-            {"description": "Persist the preference", "target_file": "settings.js"},
-        ],
-        "verification": "npm run build",
-    }
-    workflow = PlanningWorkflow(
-        tmp_path, llm=_StubLLM(payload), search=None, memory_service=_StubMemory()
-    )
-    plan = await workflow.run("add a dark-mode toggle", route="code_edit")
-
-    assert plan.steps == ["Add a toggle button", "Persist the preference"]
-    assert plan.path.exists()
-    assert plan.path.parent == (tmp_path / ".shamsu" / "plans")
-    assert "## Steps" in plan.markdown
-    assert "Add dark mode" in plan.markdown
-    # The rendered file round-trips through the same parser the proceed path uses.
-    assert parse_plan_steps(plan.path.read_text(encoding="utf-8")) == [
-        "Add a toggle button (`settings.html`)",
-        "Persist the preference (`settings.js`)",
-    ]
-    assert list_plan_ids(tmp_path) == [plan.plan_id]
 
 
 @pytest.mark.asyncio
@@ -97,170 +55,7 @@ async def test_planning_workflow_survives_garbled_model_output(tmp_path: Path):
     assert "## Steps" in plan.markdown
 
 
-# --- proceed -> execute -------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_execute_pending_plan_runs_each_step_as_agent_pass(tmp_path: Path, monkeypatch):
-    from shamsu.cli import repl
-    from shamsu.session.manager import SessionManager
-    from shamsu.tasks.state import list_task_ids
-
-    md = "# Plan: X\n\n## Steps\n1. build the entities\n2. wire the game loop\n\n## Verification\nnpm run build\n"
-    plan_id = new_plan_id()
-    write_plan(tmp_path, plan_id, md)
-
-    calls: list[str] = []
-
-    async def fake_run_agent_chat(user_input, workspace, console, session_logger=None, **kwargs):
-        calls.append(user_input)
-
-    monkeypatch.setattr(repl, "_run_agent_chat", fake_run_agent_chat)
-    logger = SessionManager(tmp_path).create_session("Plan")
-
-    pending = {
-        "type": "plan",
-        "awaiting": "plan_approval",
-        "plan_id": plan_id,
-        "route": "code_edit",
-        "created_from_prompt": "build the game",
-    }
-    await repl._execute_pending_plan(pending, tmp_path, _console(), session_logger=logger)
-
-    assert len(calls) == 1
-    assert "build the entities" in calls[0]
-    pending_continue = logger.get_pending_action()
-    assert pending_continue["awaiting"] == "plan_continue"
-    assert pending_continue["steps"] == ["wire the game loop"]
-    # Execution is tracked as a MilestoneTask for `/tasks` visibility.
-    assert list_task_ids(tmp_path)
-
-
-@pytest.mark.asyncio
-async def test_execute_pending_plan_runs_all_steps_when_autonomy_enabled(
-    tmp_path: Path,
-    monkeypatch,
-):
-    from shamsu.cli import repl
-    from shamsu.safety.autonomy import set_long_running_enabled
-
-    md = "# Plan: X\n\n## Steps\n1. build the entities\n2. wire the game loop\n\n"
-    plan_id = new_plan_id()
-    write_plan(tmp_path, plan_id, md)
-    calls: list[dict[str, object]] = []
-
-    async def fake_run_agent_chat(user_input, workspace, console, session_logger=None, **kwargs):
-        calls.append({"request": user_input, "force_long_running": kwargs.get("force_long_running")})
-
-    monkeypatch.setattr(repl, "_run_agent_chat", fake_run_agent_chat)
-    monkeypatch.setattr(repl, "_verify_completed_plan", _noop_verify)
-    set_long_running_enabled(tmp_path, True)
-
-    pending = {
-        "type": "plan",
-        "awaiting": "plan_approval",
-        "plan_id": plan_id,
-        "route": "code_edit",
-        "created_from_prompt": "build the game",
-    }
-    await repl._execute_pending_plan(pending, tmp_path, _console(), session_logger=None)
-
-    assert len(calls) == 2
-    assert all(call["force_long_running"] is True for call in calls)
-
-
-@pytest.mark.asyncio
-async def test_plan_continue_runs_next_atomic_step(tmp_path: Path, monkeypatch):
-    from shamsu.cli import repl
-    from shamsu.session.manager import SessionManager
-
-    calls: list[str] = []
-
-    async def fake_run_agent_chat(user_input, workspace, console, session_logger=None, **kwargs):
-        calls.append(user_input)
-
-    monkeypatch.setattr(repl, "_run_agent_chat", fake_run_agent_chat)
-    logger = SessionManager(tmp_path).create_session("Continue")
-    pending = {
-        "type": "plan",
-        "awaiting": "plan_continue",
-        "task": "build the game",
-        "route": "code_edit",
-        "plan_markdown": "## Steps\n1. wire the game loop\n2. add sounds\n",
-        "steps": ["wire the game loop", "add sounds"],
-    }
-
-    await repl._execute_pending_plan(pending, tmp_path, _console(), session_logger=logger)
-
-    assert len(calls) == 1
-    assert "wire the game loop" in calls[0]
-    pending_continue = logger.get_pending_action()
-    assert pending_continue["awaiting"] == "plan_continue"
-    assert pending_continue["steps"] == ["add sounds"]
-
-
-@pytest.mark.asyncio
-async def test_execute_pending_plan_single_pass_when_no_steps(tmp_path: Path, monkeypatch):
-    from shamsu.cli import repl
-
-    plan_id = new_plan_id()
-    write_plan(tmp_path, plan_id, "# Plan\n\njust prose, no steps section\n")
-
-    calls: list[str] = []
-
-    async def fake_run_agent_chat(user_input, workspace, console, session_logger=None, **kwargs):
-        calls.append(user_input)
-
-    monkeypatch.setattr(repl, "_run_agent_chat", fake_run_agent_chat)
-
-    pending = {"awaiting": "plan_approval", "plan_id": plan_id, "route": "code_edit",
-               "created_from_prompt": "task"}
-    await repl._execute_pending_plan(pending, tmp_path, _console(), session_logger=None)
-
-    assert len(calls) == 1  # single agent pass over the whole plan
-
-
 # --- glue: plan stores a pending approval; proceed consumes it ----------------
-
-@pytest.mark.asyncio
-async def test_handle_plan_stores_pending_approval(tmp_path: Path, monkeypatch):
-    from shamsu.agents.plan_mode import PlanDoc
-    from shamsu.cli import repl
-    from shamsu.plans.store import new_plan_id, parse_plan_steps, read_plan, write_plan
-    from shamsu.session.manager import SessionManager
-
-    logger = SessionManager(tmp_path).create_session("Plan")
-    md = "# Plan: T\n\n## Steps\n1. do thing one\n2. do thing two\n\n## Verification\nok\n"
-
-    class _StubWorkflow:
-        def __init__(self, workspace, **kwargs):
-            self.workspace = workspace
-
-        async def run(self, task, route="code_edit"):
-            plan_id = new_plan_id()
-            path = write_plan(self.workspace, plan_id, md)
-            return PlanDoc(
-                plan_id=plan_id, path=path, markdown=md, title="T", route=route,
-                steps=["do thing one", "do thing two"],
-            )
-
-    async def _fixed_route(task, workspace, llm):
-        return "code_edit"
-
-    monkeypatch.setattr(repl, "PlanningWorkflow", _StubWorkflow)
-    monkeypatch.setattr(repl, "_resolve_plan_route", _fixed_route)
-
-    await repl._handle_plan("build a thing", tmp_path, _console(), session_logger=logger)
-
-    pending = logger.get_pending_action()
-    assert pending.get("awaiting") == "plan_approval"
-    assert pending.get("route") == "code_edit"
-    assert pending.get("created_from_prompt") == "build a thing"
-    assert pending.get("plan_id")
-    # The proceed path can read/parse the exact file this plan referenced.
-    assert parse_plan_steps(read_plan(tmp_path, pending["plan_id"])) == [
-        "do thing one", "do thing two"
-    ]
-
 
 def test_resolve_proceed_false_when_nothing_pending(tmp_path: Path):
     from shamsu.cli import repl
