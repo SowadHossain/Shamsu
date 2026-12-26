@@ -200,6 +200,7 @@ def test_the_stop_button_ends_the_run(standalone):
 def test_a_permission_is_answered_in_the_chat_and_covers_nothing(standalone):
     """It used to sit in a side panel, over Send at 1280px and most of a phone."""
     from shamsu.control.store import ALLOW, DENY, ControlStore
+    from shamsu.tools.executor import COMMAND_REACH
 
     url, projects, _, release, tmp_path = standalone
     release.set()
@@ -208,7 +209,7 @@ def test_a_permission_is_answered_in_the_chat_and_covers_nothing(standalone):
     def ask(command):
         return store.raise_approval(
             workspace=projects / "browser-project", session_id="another-chat",
-            action_type="run_command", description=f"Run command: {command}",
+            action_type="run_command", description=f"Run command: {command}\n{COMMAND_REACH}",
             risk_level="medium", preview=command, timeout_seconds=120,
         )
 
@@ -224,6 +225,7 @@ def test_a_permission_is_answered_in_the_chat_and_covers_nothing(standalone):
         text = card.inner_text()
         assert "Allow this command?" in text and "Medium risk" in text
         assert text.count("pytest tests/test_cart.py") == 1
+        assert COMMAND_REACH in text and "Run command:" not in text
         assert "another chat in browser-project" in text
         page.get_by_label("Message", exact=True).fill("a reply")
         for width in (380, 759, 760, 1100, 1440, 1900):

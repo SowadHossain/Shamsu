@@ -6,7 +6,10 @@ deleted a file with no question asked.
 
 from __future__ import annotations
 
+import io
+
 import pytest
+from rich.console import Console
 
 from shamsu.agents.simple_chat import command_needs_approval
 from shamsu.safety.commands import (
@@ -14,6 +17,7 @@ from shamsu.safety.commands import (
     command_may_write_workspace,
     split_shell_command,
 )
+from shamsu.tools.executor import DENIED_EXIT_CODE, CommandRunner
 from shamsu.types import CommandRisk
 
 MUST_ASK = [
@@ -114,3 +118,56 @@ def test_a_read_only_request_refuses_inline_code(command):
 )
 def test_a_read_only_request_may_still_run_programs_and_tests(command):
     assert not command_may_write_workspace(command)
+
+
+@pytest.fixture
+def question(tmp_path):
+    """What a person is asked before an unknown command runs."""
+    asked = []
+    runner = CommandRunner(tmp_path, approval_func=lambda request: asked.append(request) or False)
+    code, _, _ = runner.run("git push origin main", tmp_path)
+    assert code == DENIED_EXIT_CODE
+    return asked[0]
+
+
+def _in_the_terminal(record):
+    from shamsu.control.console import render_request
+
+    out = io.StringIO()
+    render_request(record, Console(file=out, width=120))
+    return out.getvalue()
+
+
+def _in_the_plain_prompt(request):
+    from shamsu.safety.approval import _render_request
+
+    out = io.StringIO()
+    _render_request(request, Console(file=out, width=120))
+    return out.getvalue()
+
+
+def _in_the_framed_terminal(record):
+    from shamsu.cli.tui import approval_lines
+
+    return approval_lines(record)
+
+
+def _on_telegram(request):
+    from shamsu.integrations.telegram.formatter import TelegramFormatter
+    from shamsu.integrations.telegram.models import PendingApproval
+
+    return TelegramFormatter().approval(PendingApproval(
+        "a", "r", "s", 1, 1, request.action_type, request.description, request.risk_level,
+        preview=request.preview,
+    ))
+
+
+@pytest.mark.parametrize(
+    "screen", [_in_the_terminal, _in_the_plain_prompt, _in_the_framed_terminal, _on_telegram]
+)
+def test_every_screen_says_what_the_command_can_reach(screen, question):
+    """The web page is checked in tests/test_web_service_browser.py."""
+    text = screen(question)
+
+    assert "git push origin main" in text
+    assert "This command can reach files outside your project." in text

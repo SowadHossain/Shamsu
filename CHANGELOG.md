@@ -4,6 +4,12 @@ All notable SHAMSU release changes are documented here.
 
 ## Unreleased
 
+### Changed - command questions say what a command can reach (2026-12-27)
+
+When Shamsu asks before running a command, the question now says "This command
+can reach files outside your project." in the terminal, web page and Telegram.
+Commands on the safe list, such as running your tests, still run without asking.
+
 ### Fixed - two jobs running at once (2026-12-27)
 
 Only the web page waited for its turn. The terminal, Telegram and `shamsu run`

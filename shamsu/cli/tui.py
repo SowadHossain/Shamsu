@@ -980,7 +980,8 @@ def approval_lines(record: Any, *, offer_remember: bool = False) -> str:
     risk = str(getattr(record, "risk_level", "") or "")
     if risk:
         rows.append(f"  risk   : {risk}")
-    rows.append(f"  what   : {getattr(record, 'description', '') or 'an action'}")
+    what = str(getattr(record, "description", "") or "an action")
+    rows.append("  what   : " + what.replace(chr(10), chr(10) + " " * 11))
     preview = str(getattr(record, "preview", "") or "").strip()
     if preview:
         rows.extend(f"  | {row}" for row in preview[:600].splitlines())
