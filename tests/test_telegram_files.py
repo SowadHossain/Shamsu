@@ -41,6 +41,10 @@ class Telegram:
         self.sent_bytes = 0
         self.hold = threading.Event()
         self.hold.set()
+        #: After this many bytes the rest of the file does not come.
+        self.stall_after = 0
+        self.give_up = threading.Event()
+        self.sent_all = False
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -80,6 +84,9 @@ class Telegram:
                     for start in range(0, len(data), 65536):
                         self.wfile.write(data[start:start + 65536])
                         fake.sent_bytes += 65536
+                        if fake.sent_bytes == fake.stall_after:
+                            fake.give_up.wait(10)
+                    fake.sent_all = True
                 except OSError:
                     pass
 
@@ -115,6 +122,7 @@ def telegram():
     fake = Telegram()
     yield fake
     fake.hold.set()
+    fake.give_up.set()
     fake.http.shutdown()
     fake.http.server_close()
 
@@ -226,13 +234,14 @@ def test_a_message_sent_right_after_waits_for_the_file(phone, model, telegram):
 @pytest.mark.parametrize("announced", [MAX_UPLOAD_BYTES + 1, 0])
 def test_a_file_over_the_limit_is_refused_and_not_kept(phone, telegram, announced):
     """Announced or not: a missing size must not switch the limit off."""
-    telegram.files["prices"] = b"x" * (MAX_UPLOAD_BYTES * 3)
+    telegram.files["prices"] = b"x" * (MAX_UPLOAD_BYTES + 5 * 65536)
+    telegram.stall_after = MAX_UPLOAD_BYTES + 2 * 65536
 
     said = phone(_file(size=announced))
 
     assert "prices.csv is too large. The limit is 10 MB." in said[-1]
     assert not _saved(phone.project)
-    assert telegram.sent_bytes < MAX_UPLOAD_BYTES * 2, "it stopped reading at the limit"
+    assert not telegram.sent_all, "it waited for the rest of a file it cannot use"
 
 
 def test_a_file_that_breaks_off_is_not_passed_on(phone, model, telegram):
