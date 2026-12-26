@@ -28,7 +28,11 @@ from shamsu.integrations.telegram.models import (
 from shamsu.integrations.telegram.pairing import PairingCode, PairingManager
 from shamsu.integrations.telegram.sessions import LocalShamsuSessionGateway, SessionGateway
 from shamsu.integrations.telegram.storage import TelegramStateStore
-from shamsu.integrations.telegram.transport import TelegramBotApiTransport, TelegramTransport
+from shamsu.integrations.telegram.transport import (
+    MAX_DOWNLOAD_BYTES,
+    TelegramBotApiTransport,
+    TelegramTransport,
+)
 from shamsu.integrations.telegram.webhook import (
     CloudflaredQuickTunnel,
     TelegramWebhookError,
@@ -189,6 +193,7 @@ class TelegramService:
             approval_resolver=self.resolve_approval_callback,
             voice_service=VoiceService(),
             voice_downloader=self._download_telegram_file,
+            file_downloader=self._download_telegram_file,
             on_transcript=self._echo_transcript,
         )
 
@@ -493,10 +498,8 @@ class TelegramService:
         message = update.message
         if message is None or update.callback_query is not None:
             return False
-        if message.document is not None:
-            return False
         text = (message.text or "").strip()
-        if not text and message.voice is None:
+        if not text and message.voice is None and message.document is None:
             return False
         if _looks_like_pairing_code(text):
             return False
@@ -511,6 +514,8 @@ class TelegramService:
                 update.message.chat.chat_id,
                 "Voice received. SHAMSU is transcribing it now.\n\nUse /status anytime while it works.",
             )
+        if update.message.document is not None:
+            return OutboundMessage(update.message.chat.chat_id, "File received. Downloading it now.")
         return OutboundMessage(
             update.message.chat.chat_id,
             "Task received. SHAMSU is starting now.\n\nUse /status anytime while it works.",
@@ -557,10 +562,12 @@ class TelegramService:
         except Exception:
             self.store.increment_metric("telegram_send_failures")
 
-    async def _download_telegram_file(self, file: Any, destination: Path) -> Path:
+    async def _download_telegram_file(
+        self, file: Any, destination: Path, max_bytes: int = MAX_DOWNLOAD_BYTES
+    ) -> Path:
         if self.transport is None:
             raise RuntimeError("Telegram transport is not running.")
-        return await self.transport.download_file(file, destination)
+        return await self.transport.download_file(file, destination, max_bytes)
 
     def _notify_from_thread(self, message: OutboundMessage) -> None:
         if self._loop is None:

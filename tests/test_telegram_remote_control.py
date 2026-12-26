@@ -429,9 +429,12 @@ def test_message_formatting_and_pagination_redact_secrets() -> None:
 def test_file_upload_stages_safely_and_sanitizes_names(tmp_path: Path) -> None:
     stager = TelegramFileStager(tmp_path)
     assert sanitize_filename("../../secret.env") == "secret.env"
-    staged = stager.stage_metadata_only(
-        TelegramFile("file-1", "../../secret.env", file_size=3),
-        content=b"abc",
+
+    async def download(_file, target, _limit):
+        target.write_bytes(b"abc")
+
+    staged = asyncio.run(
+        stager.stage(TelegramFile("file-1", "../../secret.env", file_size=3), download)
     )
     assert staged.ok
     assert staged.path is not None
