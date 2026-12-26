@@ -784,6 +784,8 @@ class Services:
         except Exception:  # noqa: BLE001
             return ("unknown", "class:tb.dim")
         if status.get("running"):
+            if status.get("connection", "connected") != "connected":
+                return ("no connection", "class:tb.warn")
             return ("running", "class:tb.ok")
         if status.get("configured"):
             return ("configured", "class:tb.warn")

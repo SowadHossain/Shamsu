@@ -4,6 +4,16 @@ All notable SHAMSU release changes are documented here.
 
 ## Unreleased
 
+### Changed - Telegram uses a webhook only, and repairs its connection (2026-12-27)
+
+Polling is gone, and so is `SHAMSU_TELEGRAM_TRANSPORT`. Telegram now needs
+`cloudflared` or your own address in `SHAMSU_TELEGRAM_WEBHOOK_URL`; if neither is
+there, Shamsu says how to get one.
+
+When the connection drops, Shamsu opens a new one by itself and Telegram delivers
+the messages that were waiting. The settings page shows whether the bot is
+connected, and says so if another program has taken it.
+
 ### Fixed - files sent through Telegram arrive (2026-12-27)
 
 A file sent from the phone used to be saved empty, and the model was never told

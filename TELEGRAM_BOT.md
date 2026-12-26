@@ -7,11 +7,9 @@ drive SHAMSU, and how the bot and the local SHAMSU application run concurrently
 All code referenced lives in `shamsu/integrations/telegram/` (16 modules) unless
 stated otherwise. Tests: `tests/test_telegram_remote_control.py` (30 tests).
 
-> Current transport note: `/remote_control` now starts webhook mode by default.
-> SHAMSU opens a local webhook receiver, publishes it with
-> `cloudflared tunnel --url ...`, and registers that HTTPS URL with Telegram.
-> The old outbound-only `getUpdates` transport remains available with
-> `/remote_control polling`.
+> `/remote_control` needs a public https address that reaches this computer.
+> Shamsu makes one with `cloudflared` (free, no account), or uses the one in
+> `SHAMSU_TELEGRAM_WEBHOOK_URL`. Without either, Telegram cannot connect.
 
 ---
 
@@ -27,10 +25,9 @@ dependency set. The bot was built to respect that:
   transport is raw HTTP against the Bot API through `httpx.AsyncClient`, which is
   already a top-level dependency (`pyproject.toml:11`). The integration adds
   **zero new dependencies**.
-- **Long polling, not webhooks.** A webhook would require an inbound port, a
-  public hostname and TLS — unacceptable for a tool that runs on a developer's
-  laptop. `getUpdates` keeps the machine a pure outbound client, so it works
-  behind NAT with no firewall changes.
+- **A webhook, not polling.** Telegram posts each message to Shamsu. The receiver
+  listens on this computer only, and `cloudflared` makes an outgoing connection
+  that forwards to it, so no firewall or router change is needed.
 - **No new process, no new protocol.** SHAMSU has no daemon, no IPC and no socket
   server (the only listening socket in the package is a transient OAuth callback
   in `mcp/auth.py`). The bot was therefore built to live *inside* an existing
@@ -41,7 +38,8 @@ dependency set. The bot was built to respect that:
 | Module | Responsibility |
 |---|---|
 | `transport.py` | Bot API HTTP calls + raw-JSON → typed-object normalization |
-| `service.py` | Lifecycle owner: poll loop, token loading, composition root |
+| `service.py` | Lifecycle owner: connection and its watcher, token loading, composition root |
+| `webhook.py` | The local receiver and the `cloudflared` tunnel |
 | `controller.py` | Command / callback dispatch |
 | `sessions.py` | Gateway into the SHAMSU agent runtime |
 | `storage.py` | SQLite state: pairings, authorizations, callbacks, audit, metrics |
@@ -59,43 +57,30 @@ dependency set. The bot was built to respect that:
 
 ### 1.3 The transport layer
 
-`TelegramTransport` is an ABC with exactly two methods, `updates()` and `send()`
-(`transport.py:23-33`). This abstraction is the project's main testability seam:
-`TelegramBotApiTransport` talks to Telegram, and `FakeTelegramTransport`
-(`transport.py:123`) is a pair of in-memory queues that the entire test suite
-drives. No test touches the network.
+`TelegramTransport` is an ABC that sends messages, downloads files and tells
+Telegram where to deliver. `TelegramBotApiTransport` talks to Telegram, and
+`FakeTelegramTransport` stands in for it in tests. No test touches the network.
 
-Polling is a single async generator:
+Messages come in through `TelegramWebhookServer` (`webhook.py`):
 
-```python
-async def updates(self) -> AsyncIterator[TelegramUpdate]:
-    while not self._closed:
-        offset = int(self._offset_getter() or 0)
-        payload = await self._api("getUpdates", {
-            "timeout": self._timeout_seconds,          # 30s long poll
-            "offset": offset,
-            "allowed_updates": ["message", "callback_query"],
-        })
-        for raw in payload:
-            update = normalize_update(raw)
-            self._offset_setter(update.update_id + 1)
-            yield update
-```
-
-Two details matter:
-
-- **The offset is persisted**, not held in memory. `_offset_getter` /
-  `_offset_setter` are injected by the service and read/write the SQLite `meta`
-  table (`service.py:317-325`), so a restart resumes the update stream instead of
-  replaying it.
+- **Two secrets, new on every start.** One is in the path of the address, the
+  other in a header Telegram adds. A request without both is refused. The path is
+  never shown or logged.
+- **The connection is watched** (`service.py`, `_watch_connection`). Every 30
+  seconds Shamsu checks that its tunnel is running and that the public address
+  reaches it. If not, it opens a new tunnel and gives Telegram the new address,
+  waiting longer between attempts (up to 2 minutes). Your own address is only
+  reported as down, because Shamsu cannot repair it.
+- **Waiting messages are kept.** Telegram holds what it could not deliver and
+  sends it once the new address is known.
+- **One program per bot.** Every few minutes Shamsu asks Telegram where the
+  messages go. If another program has taken the bot, Shamsu says so and does not
+  fight over it.
 - **Raw JSON never leaves the transport.** `normalize_update` (`transport.py:142`)
   converts Telegram's untyped payloads into frozen dataclasses — `TelegramUpdate`,
   `TelegramMessage`, `TelegramUser`, `TelegramChat`, `TelegramFile`. Every layer
   above the transport works against types, so a Telegram API change is contained
   to one function.
-
-Network errors are swallowed with a 2s backoff rather than killing the loop
-(`transport.py:66-68`); a dropped Wi-Fi connection must not take the bot down.
 
 ### 1.4 Composition root
 
@@ -137,7 +122,7 @@ sequenceDiagram
     participant G as Gateway
     participant A as AgentChatLoop
 
-    TG->>T: getUpdates (30s long poll)
+    TG->>T: webhook request (through the tunnel)
     T->>S: TelegramUpdate (typed)
     S->>S: _should_process_in_background?
     S-->>TG: "Task received." (immediate ack)
@@ -401,10 +386,10 @@ REPL started, and vice versa.
 | Context | Runs | Concurrency primitive |
 |---|---|---|
 | REPL main thread | The interactive prompt and locally-started turns | Blocking `prompt_toolkit` input |
-| Bot poll thread | `getUpdates` loop, command/callback handling, sending | Its own `asyncio` event loop |
+| Bot thread | Command/callback handling, sending, watching the connection | Its own `asyncio` event loop |
 | Agent worker threads | Telegram-initiated agent turns | `asyncio.to_thread` → nested `asyncio.run` |
 
-The critical property is that **the poll loop never blocks on agent work.**
+The critical property is that **the bot thread never blocks on agent work.**
 `process_update` acks and offloads (`service.py:165-169`), and
 `route_user_message` runs the turn via `asyncio.to_thread` (`sessions.py:216`).
 A dedicated test proves `/status` is answered while a task is still running
@@ -443,9 +428,9 @@ Every boundary crossing uses an explicit, named mechanism:
 
 | Crossing | Mechanism |
 |---|---|
-| Agent worker → poll loop (progress, approvals) | `loop.call_soon_threadsafe` (`service.py:243`) |
+| Agent worker → bot loop (progress, approvals) | `loop.call_soon_threadsafe` (`service.py:243`) |
 | Sync tool code → async chat (approval question) | `threading.Event` + `event.wait(900.0)` (`approvals.py:66,93`) |
-| Poll loop → pending-approval map | `threading.Lock` around `self._pending` (`approvals.py:41`) |
+| Bot loop → pending-approval map | `threading.Lock` around `self._pending` (`approvals.py:41`) |
 | Any thread → persistent state | Fresh `sqlite3.connect(timeout=30)` per call with WAL (`storage.py:37-44`) |
 | Bridge manager fields | `threading.Lock` (`local.py:34`) |
 
@@ -485,9 +470,9 @@ so a run can never be killed for a wait it was designed to perform.
 
 `ControlledRun`'s `asyncio` primitives are created inside the loop that runs the
 turn, but `cancel_run` / `pause_run` / `resume_run` are invoked synchronously
-from the **poll thread** (`sessions.py:218-228`). `asyncio.Event.set()` and
+from the **bot thread** (`sessions.py:218-228`). `asyncio.Event.set()` and
 `Queue.put_nowait()` are not thread-safe across event loops, so a control request
-issued from the poll thread may not reliably wake the waiter — `/pause` and
+issued from the bot thread may not reliably wake the waiter — `/pause` and
 `/cancel` are not dependable in all cases. The fix is to drain control requests
 on the loop that owns the run rather than calling into it from outside; it is a
 known issue, not a design assumption.
@@ -503,7 +488,7 @@ phone belong to the **machine**; everything else belongs to the project:
 
 | State | Location |
 |---|---|
-| Pairings, authorizations, callbacks, metrics, update offset | `~/.shamsu/telegram/telegram-state.db` — **install-wide** |
+| Pairings, authorizations, callbacks, metrics | `~/.shamsu/telegram/telegram-state.db` — **install-wide** |
 | Bot token | `~/.shamsu/telegram.env` (workspace files still read as fallback) |
 | Installation id | `meta` row in the install database |
 | Active session per user, audit trail | same database, scoped by a `workspace` column |
@@ -548,12 +533,10 @@ no longer has a phone attached.
 **Two workspaces cannot be driven from one bot simultaneously.** There are three
 independent reasons, and the first is not fixable by configuration:
 
-1. **Telegram delivers each update to exactly one long-poll consumer.** If two
-   REPLs in two projects both connect using the same bot token, both call
-   `getUpdates` against the same bot. Updates are then split
-   non-deterministically between them, and each persists its own offset — so each
-   process sees a partial, arbitrary slice of the conversation. Messages appear
-   to vanish.
+1. **Telegram delivers a bot's messages to exactly one address.** If two
+   computers use the same bot token, the one that started last receives
+   everything, and the other says that another program has the bot. On one
+   computer, a second Shamsu refuses to start the bot.
 2. **The bridge manager holds one service.** Even within a single process, the
    singleton above replaces rather than accumulates.
 3. **Pairing state is per-workspace**, so identity does not carry across
@@ -570,7 +553,7 @@ the REPL and up to the host, and the shape is already determined by the analysis
 above:
 
 - **A single detached daemon** (`shamsu bot start|stop|status`) as the *only*
-  `getUpdates` consumer on the machine, which resolves reason 1 by construction.
+  receiver on the machine, which resolves reason 1 by construction.
   It must call `runtime/session_registry.py:register_session()`, or the last
   exiting REPL will stop Ollama underneath it (`runtime/ollama.py:209-233`).
 - ~~**Host-level link state**~~ — **done in P2.** The token lives at
@@ -631,7 +614,6 @@ Coverage by concern:
 | 1 | Bot dies when the REPL exits — it is a daemon thread, not a service | `local.py:65-71` |
 | 2 | One workspace at a time; no cross-project session listing or switching | `local.py:41-46` |
 | 3 | `/pause` and `/cancel` are unreliable — cross-event-loop `Event.set()` | `sessions.py:218-228` |
-| 4 | File uploads stage 0 bytes; there is no `getFile` call, and the staged path is discarded | `files.py:43`, `controller.py:318` |
 | 5 | No throttling of concurrent model calls; queueing is reported as `LLMStalledError` | `llm/manager.py:288,495` |
 | 6 | `PermissionLevel` is stored but never enforced — every paired user is an owner | `controller.py` |
 | 7 | Replies over ~3900 characters are silently truncated to the first page | `controller.py:316` |
@@ -639,4 +621,3 @@ Coverage by concern:
 | 9 | `/settings` is static text over a real settings store that is never called | `formatter.py:160` |
 | 10 | No `parse_mode`, `answerCallbackQuery`, `setMyCommands` or `sendChatAction` | `transport.py` |
 | 11 | Only `document` attachments are normalized — photos and voice are ignored | `transport.py:163` |
-| 12 | Poll-loop status resets to `CONNECTED` after an error, so status can misreport | `service.py:230-231` |

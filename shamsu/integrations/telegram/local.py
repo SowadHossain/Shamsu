@@ -19,8 +19,6 @@ from shamsu.integrations.telegram.service import (
     HELD_ELSEWHERE,
     NO_TOKEN,
     STARTED,
-    TRANSPORT_POLLING,
-    TRANSPORT_WEBHOOK,
     PollerStart,
     TelegramService,
     configure_telegram_bot_token,
@@ -30,7 +28,6 @@ from shamsu.safety.commands import redact
 
 #: Pins `configure` to this project instead of the installation.
 WORKSPACE_FLAG = "--workspace"
-DEFAULT_TRANSPORT_MODE = TRANSPORT_WEBHOOK
 
 
 class ConsoleTelegramMirror:
@@ -140,18 +137,13 @@ class LocalTelegramBridgeManager:
         self,
         workspace: Path,
         console: Console | None = None,
-        *,
-        transport_mode: str | None = None,
     ) -> TelegramService:
         resolved = Path(workspace).resolve()
         with self._lock:
             if console is not None:
                 self._mirror = ConsoleTelegramMirror(console)
-            mode = transport_mode or DEFAULT_TRANSPORT_MODE
-            current_mode = getattr(self._service, "transport_mode", None)
-            running = self._thread is not None and self._thread.is_alive()
-            if self._service is None or self._workspace != resolved or (current_mode != mode and not running):
-                self._service = TelegramService(resolved, cli_mirror=self._mirror, transport_mode=mode)
+            if self._service is None or self._workspace != resolved:
+                self._service = TelegramService(resolved, cli_mirror=self._mirror)
                 self._workspace = resolved
             elif self._mirror is not None:
                 self._service.set_cli_mirror(self._mirror)
@@ -161,18 +153,12 @@ class LocalTelegramBridgeManager:
         self,
         workspace: Path,
         console: Console | None = None,
-        *,
-        transport_mode: str | None = None,
     ) -> TelegramService:
         resolved = Path(workspace).resolve()
         with self._lock:
             if console is not None:
                 self._mirror = ConsoleTelegramMirror(console)
-            self._service = TelegramService(
-                resolved,
-                cli_mirror=self._mirror,
-                transport_mode=transport_mode or DEFAULT_TRANSPORT_MODE,
-            )
+            self._service = TelegramService(resolved, cli_mirror=self._mirror)
             self._workspace = resolved
             return self._service
 
@@ -182,16 +168,15 @@ class LocalTelegramBridgeManager:
         console: Console | None = None,
         *,
         timeout: float = 110.0,
-        transport_mode: str | None = None,
     ) -> PollerStart:
         """Begin the Telegram bridge, and say what actually happened.
 
-        The outcome is decided on the poller's own thread - that is where the
+        The outcome is decided on the bot's own thread - that is where the
         install-wide lease is claimed - so it is handed back through a queue
         rather than guessed at here. Callers that only ever wanted fire and
         forget can keep ignoring the return value.
         """
-        service = self.service_for(workspace, console, transport_mode=transport_mode)
+        service = self.service_for(workspace, console)
         if service.transport is None:
             return PollerStart(NO_TOKEN, detail="Telegram is not configured.")
         outcome: queue.Queue[PollerStart] = queue.Queue(maxsize=1)
@@ -207,7 +192,14 @@ class LocalTelegramBridgeManager:
             )
             self._thread.start()
         try:
-            return outcome.get(timeout=timeout)
+            started = outcome.get(timeout=timeout)
+            if not started.running:
+                # The service closed itself. The next attempt needs a new one.
+                self._thread.join(timeout=10)
+                with self._lock:
+                    if self._service is service:
+                        self._service = None
+            return started
         except queue.Empty:
             # The thread is up but slow. Reporting "started" is the honest
             # reading: nothing has failed, and the status panel reads the lease
@@ -286,7 +278,7 @@ class LocalTelegramBridgeManager:
         outcome.put(result)
         if not result.running:
             # Somebody else owns the bot. Spinning an empty event loop forever
-            # would leave a thread that looks alive and polls nothing, and the
+            # would leave a thread that looks alive and does nothing, and the
             # next start() would refuse on the strength of it.
             if result.outcome == FAILED:
                 with contextlib.suppress(Exception):
@@ -309,7 +301,7 @@ def bridge_manager() -> LocalTelegramBridgeManager:
 
     A singleton on purpose, and shared with the web portal: when the portal is
     served from inside a REPL they are the same program, and two managers would
-    mean two poll loops fighting over one token. Across processes the lease
+    mean two of them fighting over one bot. Across processes the lease
     settles it instead.
     """
     return _MANAGER
@@ -319,12 +311,17 @@ def handle_remote_control_command(user_input: str, workspace: Path, console: Con
     parts = user_input.split(maxsplit=1)
     rest = parts[1].strip() if len(parts) > 1 else ""
     subcommand = rest.lower()
-    transport_mode = DEFAULT_TRANSPORT_MODE
     if subcommand in {"poll", "polling", "long-polling", "long polling"}:
-        transport_mode = TRANSPORT_POLLING
-        subcommand = "connect"
-    elif subcommand in {"webhook", "webhooks", "cloudflare", "cloudflare-tunnel"}:
-        transport_mode = TRANSPORT_WEBHOOK
+        console.print(
+            Panel(
+                "Polling was removed. Telegram now sends messages straight to Shamsu.\n\n"
+                "Run /remote_control to connect.",
+                title="Remote Control",
+                border_style="yellow",
+            )
+        )
+        return
+    if subcommand in {"webhook", "webhooks", "cloudflare", "cloudflare-tunnel"}:
         subcommand = "connect"
     if subcommand.startswith("configure"):
         argument = rest.partition(" ")[2].strip()
@@ -355,11 +352,8 @@ def handle_remote_control_command(user_input: str, workspace: Path, console: Con
             console.print(Panel(str(exc), title="Remote Control", border_style="red"))
             return
         _MANAGER.stop()
-        service, started, fallback_note = _start_with_optional_polling_fallback(
-            workspace,
-            console,
-            transport_mode=DEFAULT_TRANSPORT_MODE,
-        )
+        service = _MANAGER.service_for(workspace, console)
+        started = _MANAGER.start(workspace, console)
         scope_note = (
             "It applies to every project until you change it."
             if install_scope
@@ -375,9 +369,9 @@ def handle_remote_control_command(user_input: str, workspace: Path, console: Con
             body += _held_elsewhere_message(started)
         elif started.detail == "starting":
             border = "yellow"
-            body += _startup_in_progress_message(started)
+            body += _STILL_STARTING
         else:
-            body += f"{fallback_note}{_connect_success_message(service)}"
+            body += _connect_success_message(service)
         console.print(
             Panel(
                 body,
@@ -393,77 +387,21 @@ def handle_remote_control_command(user_input: str, workspace: Path, console: Con
         console.print(Panel(panel.message, title="Remote Control"))
         return
     if subcommand in {"", "connect", "repair"}:
-        service, started, fallback_note = _start_with_optional_polling_fallback(
-            workspace,
-            console,
-            transport_mode=transport_mode,
-        )
+        service = _MANAGER.service_for(workspace, console)
+        started = _MANAGER.start(workspace, console)
         if started.outcome == HELD_ELSEWHERE:
-            # Worth saying out loud. Telegram allows one `getUpdates` caller per
-            # token; the loser is refused with 409 and would otherwise sit there
-            # looking connected and receiving nothing.
             message = _held_elsewhere_message(started)
         elif started.outcome == FAILED:
             message = _startup_failed_message(started.detail)
         elif started.detail == "starting":
-            message = _startup_in_progress_message(started)
+            message = _STILL_STARTING
         else:
-            message = f"{fallback_note}{_connect_success_message(service)}"
+            message = _connect_success_message(service)
     else:
-        service = _MANAGER.service_for(workspace, console, transport_mode=transport_mode)
+        service = _MANAGER.service_for(workspace, console)
         panel = service.local_panel(subcommand)
         message = panel.message
     console.print(Panel(message, title="Remote Control"))
-
-
-def _start_with_optional_polling_fallback(
-    workspace: Path,
-    console: Console | None,
-    *,
-    transport_mode: str,
-) -> tuple[TelegramService, PollerStart, str]:
-    service = _MANAGER.service_for(workspace, console, transport_mode=transport_mode)
-    started = _MANAGER.start(workspace, console, transport_mode=transport_mode) or PollerStart(
-        STARTED,
-        transport=transport_mode,
-    )
-    if (
-        transport_mode != TRANSPORT_WEBHOOK
-        or started.outcome != FAILED
-        or not _webhook_failure_can_fallback(started.detail)
-    ):
-        return service, started, ""
-    _MANAGER.stop()
-    service = _MANAGER.reload_service(workspace, console, transport_mode=TRANSPORT_POLLING)
-    fallback = _MANAGER.start(workspace, console, transport_mode=TRANSPORT_POLLING) or PollerStart(
-        STARTED,
-        transport=TRANSPORT_POLLING,
-    )
-    if not fallback.running:
-        return service, fallback, f"Webhook setup failed first:\n{started.detail}\n\n"
-    return (
-        service,
-        fallback,
-        "Webhook setup failed, so SHAMSU fell back to long polling.\n"
-        f"Webhook error: {started.detail}\n\n",
-    )
-
-
-def _webhook_failure_can_fallback(detail: str) -> bool:
-    lowered = detail.lower()
-    if "unauthorized" in lowered or "token" in lowered:
-        return False
-    return any(
-        phrase in lowered
-        for phrase in (
-            "bad webhook",
-            "cloudflare",
-            "cloudflared",
-            "failed to resolve host",
-            "not reachable",
-            "webhooks require an https url",
-        )
-    )
 
 
 def _connect_success_message(service: TelegramService) -> str:
@@ -486,27 +424,24 @@ def _startup_failed_message(detail: str) -> str:
     return f"Telegram remote control did not start.\n\n{detail}\n\n{_startup_hint(detail)}"
 
 
-def _startup_in_progress_message(started: PollerStart) -> str:
-    return (
-        "Telegram remote control is still starting.\n\n"
-        f"Transport: {started.transport}\n\n"
-        "Webhook mode is waiting for Cloudflare Tunnel and Telegram setup. "
-        "Run /remote_control status in a moment, or use polling now with:\n\n"
-        "/remote_control polling"
-    )
+_STILL_STARTING = (
+    "Telegram remote control is still starting. Getting a public address can take a minute.\n\n"
+    "Run /remote_control status in a moment."
+)
 
 
 def _startup_hint(detail: str) -> str:
     lowered = detail.lower()
-    if "cloudflared" in lowered or "tunnel" in lowered:
+    if "cloudflared was not found" in lowered:
         return (
-            "Webhook mode needs a working Cloudflare Tunnel. To use the old outbound-only "
-            "mode for now, run:\n\n/remote_control polling"
+            "Telegram needs a public address that reaches this computer, and cloudflared "
+            "makes one. It is free and needs no account:\n"
+            "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/\n\n"
+            "If you already have a public https address, set SHAMSU_TELEGRAM_WEBHOOK_URL to it instead."
         )
-    return (
-        "Telegram rejected the webhook setup. Run /remote_control again after this patch "
-        "to see Telegram's exact reason, or use polling for now:\n\n/remote_control polling"
-    )
+    if "token check failed" in lowered:
+        return "Check the bot token, then save it with /remote_control configure <bot-token>."
+    return "Check the internet connection, then run /remote_control again."
 
 
 def _announce_token_promotion(workspace: Path, console: Console) -> None:

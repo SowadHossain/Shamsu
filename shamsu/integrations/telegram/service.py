@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import os
 import secrets
 import uuid
@@ -34,25 +35,26 @@ from shamsu.integrations.telegram.transport import (
     TelegramTransport,
 )
 from shamsu.integrations.telegram.webhook import (
+    AddressCheck,
     CloudflaredQuickTunnel,
     TelegramWebhookError,
     TelegramWebhookServer,
-    wait_for_public_webhook,
+    check_public_address,
+    public_address,
+    wait_for_public_address,
 )
 from shamsu.safety.sandbox import Sandbox
 from shamsu.voice import VoiceService
 
 TOKEN_ENV_VAR = "SHAMSU_TELEGRAM_BOT_TOKEN"
-TRANSPORT_ENV_VAR = "SHAMSU_TELEGRAM_TRANSPORT"
 WEBHOOK_URL_ENV_VAR = "SHAMSU_TELEGRAM_WEBHOOK_URL"
 WEBHOOK_HOST_ENV_VAR = "SHAMSU_TELEGRAM_WEBHOOK_HOST"
 WEBHOOK_PORT_ENV_VAR = "SHAMSU_TELEGRAM_WEBHOOK_PORT"
 WEBHOOK_TUNNEL_ATTEMPTS_ENV_VAR = "SHAMSU_TELEGRAM_WEBHOOK_TUNNEL_ATTEMPTS"
 
-#: The bot's slot in the install-wide lease table. Telegram allows exactly one
-#: `getUpdates` caller per token and answers the second one with 409, so two
-#: SHAMSU processes polling the same bot is not a degraded mode, it is an
-#: outage - and the loser's exception is swallowed by the poll loop's retry.
+#: The bot's slot in the install-wide lease table. Telegram sends a bot's
+#: messages to exactly one address, so two Shamsu processes running the same bot
+#: would keep taking it from each other.
 #:
 #: Expressing "who is running the bot" as a lease rather than a status file
 #: gets three answers from one row: is it running, in which process, and since
@@ -62,13 +64,29 @@ POLLER_SESSION = "telegram-poller"
 
 #: Meta keys in the Telegram state DB. Durable because the process that saw the
 #: failure is usually not the process being asked about it.
-META_POLL_ERROR = "last_poll_error"
-META_POLL_ERROR_AT = "last_poll_error_at"
+META_LAST_ERROR = "last_poll_error"
+META_LAST_ERROR_AT = "last_poll_error_at"
 META_POLLER_WORKSPACE = "poller_workspace"
-META_TRANSPORT_MODE = "telegram_transport_mode"
+META_CONNECTION = "telegram_connection"
 META_WEBHOOK_URL = "telegram_webhook_url"
 META_WEBHOOK_LOCAL_URL = "telegram_webhook_local_url"
 META_WEBHOOK_STARTED_AT = "telegram_webhook_started_at"
+
+CONNECTED = "connected"
+RECONNECTING = "reconnecting"
+UNREACHABLE = "unreachable"
+TAKEN_OVER = "taken-over"
+
+#: How often a running bot checks that messages can still reach it.
+CHECK_SECONDS = 30.0
+#: One slow answer is not an outage, and cloudflared repairs short drops itself.
+MISSES_BEFORE_RECONNECT = 3
+#: Asking Telegram costs a call to its servers, so not on every check.
+CHECKS_PER_REGISTRATION = 10
+#: Waits between attempts to reconnect. The last one repeats.
+RECONNECT_DELAYS = (0.0, 5.0, 15.0, 30.0, 60.0, 120.0)
+#: Closing must not hang because the internet is gone.
+GOODBYE_SECONDS = 3.0
 
 #: A constant, because the title used to be `f"Telegram {display_name}"` while
 #: the body carried the rest of the sentence - so a pairing produced a panel
@@ -94,7 +112,7 @@ class RemoteControlPanel:
 
 @dataclass(frozen=True)
 class PollerStart:
-    """Why `start()` did or did not begin polling.
+    """Why `start()` did or did not start the bot.
 
     A tri-state rather than a bool, for the same reason `QueuedRunner` has one:
     "did not start" hides two different situations - it was already running, or
@@ -106,7 +124,6 @@ class PollerStart:
     holder_pid: int = 0
     holder_surface: str = ""
     detail: str = ""
-    transport: str = "polling"
 
     @property
     def running(self) -> bool:
@@ -118,9 +135,6 @@ ALREADY_RUNNING = "already-running"
 HELD_ELSEWHERE = "held-elsewhere"
 NO_TOKEN = "no-token"
 FAILED = "failed"
-
-TRANSPORT_POLLING = "polling"
-TRANSPORT_WEBHOOK = "webhook"
 
 
 class TelegramService:
@@ -134,9 +148,9 @@ class TelegramService:
         gateway: SessionGateway | None = None,
         installation_id: str | None = None,
         cli_mirror: Callable[[str, str], None] | None = None,
-        transport_mode: str | None = None,
         tunnel_factory: Callable[[str], CloudflaredQuickTunnel] | None = None,
-        webhook_ready_checker: Callable[[str], None] | None = None,
+        check_address: AddressCheck | None = None,
+        check_seconds: float = CHECK_SECONDS,
     ) -> None:
         self.workspace = Path(workspace).resolve()
         self.store = store or TelegramStateStore(self.workspace)
@@ -147,24 +161,23 @@ class TelegramService:
         self.authenticator = TelegramAuthenticator(self.store)
         self.status = RemoteControlStatus.DISABLED
         self.cli_mirror = cli_mirror
-        self.transport_mode = _normalize_transport_mode(transport_mode)
         self.tunnel_factory = tunnel_factory or (lambda local_url: CloudflaredQuickTunnel(local_url))
-        self.webhook_ready_checker = webhook_ready_checker or wait_for_public_webhook
+        self.check_address = check_address or check_public_address
+        self.check_seconds = check_seconds
         self.token, self.token_source = (
             (token, "injected") if token is not None else load_telegram_bot_token(self.workspace)
         )
         self._loop: asyncio.AbstractEventLoop | None = None
         self.transport = transport or (
-            TelegramBotApiTransport(
-                bot_token=self.token,
-                offset_getter=self._offset_getter,
-                offset_setter=self._offset_setter,
-            )
-            if self.token
-            else None
+            TelegramBotApiTransport(bot_token=self.token) if self.token else None
         )
-        self._poll_task: asyncio.Task[Any] | None = None
         self._heartbeat_task: asyncio.Task[Any] | None = None
+        self._watch_task: asyncio.Task[Any] | None = None
+        self._stopping = False
+        self._connection = ""
+        self._header_secret = ""
+        self._webhook_url = ""
+        self._registered_url = ""
         self._webhook_server: TelegramWebhookServer | None = None
         self._cloudflare_tunnel: CloudflaredQuickTunnel | None = None
         self._control: Any = None
@@ -270,22 +283,18 @@ class TelegramService:
         self._loop = asyncio.get_running_loop()
         if self.transport is None:
             self.status = RemoteControlStatus.DISABLED
-            return PollerStart(
-                NO_TOKEN,
-                detail="Telegram is not configured.",
-                transport=self.transport_mode,
-            )
-        if self._poll_task is not None and not self._poll_task.done():
-            return PollerStart(ALREADY_RUNNING, transport=self.transport_mode)
+            return PollerStart(NO_TOKEN, detail="Telegram is not configured.")
         if self._webhook_server is not None:
-            return PollerStart(ALREADY_RUNNING, transport=self.transport_mode)
+            return PollerStart(ALREADY_RUNNING)
+        self._stopping = False
+        self._connection = ""
         try:
             await self.transport.get_me()
         except Exception as exc:  # noqa: BLE001 - invalid tokens must be visible at startup
             self.status = RemoteControlStatus.ERROR
             message = f"Telegram bot token check failed: {exc}"
-            self._record_poll_error(RuntimeError(message))
-            return PollerStart(FAILED, detail=message, transport=self.transport_mode)
+            self._record_error(message)
+            return PollerStart(FAILED, detail=message)
         if not self._claim_poller_lease():
             holder = self._poller_holder()
             self.status = RemoteControlStatus.DISABLED
@@ -294,28 +303,25 @@ class TelegramService:
                 holder_pid=holder.owner_pid if holder is not None else 0,
                 holder_surface=holder.owner_surface if holder is not None else "",
                 detail="Another SHAMSU process is already running this Telegram bot.",
-                transport=self.transport_mode,
             )
         self.store.set_meta(META_POLLER_WORKSPACE, str(self.workspace))
-        self.store.set_meta(META_TRANSPORT_MODE, self.transport_mode)
+        self.store.set_meta(META_CONNECTION, "")
         self.status = RemoteControlStatus.STARTING
-        if self.transport_mode == TRANSPORT_WEBHOOK:
-            try:
-                await self._start_webhook()
-            except Exception as exc:  # noqa: BLE001 - startup failures are user-facing
-                self.status = RemoteControlStatus.ERROR
-                self._record_poll_error(exc)
-                await self._stop_webhook_runtime()
-                try:
-                    self._control_store().release_lease(MACHINE_LEASE_KEY, POLLER_SESSION)
-                except Exception:  # noqa: BLE001, S110 - a bad lease DB must not hide startup error
-                    pass
-                return PollerStart(FAILED, detail=str(exc), transport=self.transport_mode)
-            self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
-            return PollerStart(STARTED, transport=self.transport_mode)
-        self._poll_task = asyncio.create_task(self._poll_loop())
+        # Before connecting: that can take longer than the lease lives unrenewed.
         self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
-        return PollerStart(STARTED, transport=self.transport_mode)
+        try:
+            self._open_receiver()
+            await self._connect()
+        except Exception as exc:  # noqa: BLE001 - startup failures are user-facing
+            self.status = RemoteControlStatus.ERROR
+            self._record_error(exc)
+            await self._cancel(self._heartbeat_task)
+            await self._stop_webhook_runtime()
+            with contextlib.suppress(Exception):  # must not hide the startup error
+                self._control_store().release_lease(MACHINE_LEASE_KEY, POLLER_SESSION)
+            return PollerStart(FAILED, detail=str(exc))
+        self._watch_task = asyncio.create_task(self._watch_connection())
+        return PollerStart(STARTED)
 
     def _claim_poller_lease(self) -> bool:
         try:
@@ -324,7 +330,7 @@ class TelegramService:
             )
         except Exception:  # noqa: BLE001 - an unusable control DB must not be
             # the reason the bot refuses to run. Losing arbitration is worse
-            # than losing it entirely only when two pollers actually collide,
+            # than losing it entirely only when two processes actually collide,
             # and that is the rarer failure.
             return True
 
@@ -344,9 +350,8 @@ class TelegramService:
     async def _heartbeat_loop(self) -> None:
         """Keep the poller lease warm.
 
-        Needed because long polling can idle for a full `getUpdates` timeout
-        with nothing to report, and the lease goes stale after 90 seconds. A
-        bot waiting quietly for a message must not look like a crashed one.
+        The lease goes stale after 90 seconds, and a bot waiting quietly for a
+        message must not look like a crashed one.
         """
         from shamsu.control.store import LEASE_HEARTBEAT_SECONDS
 
@@ -358,24 +363,17 @@ class TelegramService:
                 pass
 
     async def stop(self) -> None:
+        # The watcher first: it could open a new connection behind our back.
+        self._stopping = True
+        await self._cancel(self._watch_task)
+        self._watch_task = None
         await self._stop_webhook_runtime()
-        if self._heartbeat_task is not None:
-            self._heartbeat_task.cancel()
-            try:
-                await self._heartbeat_task
-            except (asyncio.CancelledError, Exception):  # noqa: B014 - either is fine
-                pass
-            self._heartbeat_task = None
+        await self._cancel(self._heartbeat_task)
+        self._heartbeat_task = None
         try:
             self._control_store().release_lease(MACHINE_LEASE_KEY, POLLER_SESSION)
         except Exception:  # noqa: BLE001
             pass
-        if self._poll_task is not None:
-            self._poll_task.cancel()
-            try:
-                await self._poll_task
-            except asyncio.CancelledError:
-                pass
         if self._background_tasks:
             tasks = list(self._background_tasks)
             for task in tasks:
@@ -386,76 +384,175 @@ class TelegramService:
             await self.transport.close()
         self.status = RemoteControlStatus.DISCONNECTED
 
-    async def _start_webhook(self) -> None:
-        assert self.transport is not None
+    @staticmethod
+    async def _cancel(task: asyncio.Task[Any] | None) -> None:
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    def _open_receiver(self) -> None:
         assert self._loop is not None
-        secret = secrets.token_urlsafe(24)
-        host = os.environ.get(WEBHOOK_HOST_ENV_VAR, "127.0.0.1").strip() or "127.0.0.1"
+        # Two secrets: the path is part of an address, and addresses get shown
+        # and logged. Knowing it must not be enough to pose as Telegram.
+        self._header_secret = secrets.token_urlsafe(24)
         server = TelegramWebhookServer(
-            host=host,
+            host=os.environ.get(WEBHOOK_HOST_ENV_VAR, "127.0.0.1").strip() or "127.0.0.1",
             port=_webhook_port(),
-            path=f"/telegram/{secret}",
-            secret_token=secret,
+            path=f"/telegram/{secrets.token_urlsafe(24)}",
+            secret_token=self._header_secret,
             loop=self._loop,
             process_update=self.process_update,
         )
         server.start()
         self._webhook_server = server
+
+    async def _connect(self) -> None:
+        """Get a public address that reaches this computer, and give it to Telegram."""
+        server = self._webhook_server
+        assert server is not None
         public_root = os.environ.get(WEBHOOK_URL_ENV_VAR, "").strip().rstrip("/")
         if not public_root:
             public_root = await self._start_cloudflare_tunnel(server.local_url)
+        elif public_root.startswith("https://"):
+            await wait_for_public_address(public_root, self.check_address)
         if not public_root.startswith("https://"):
             raise TelegramWebhookError("Telegram webhooks require an https URL.")
-        if self._cloudflare_tunnel is None:
-            await asyncio.to_thread(self.webhook_ready_checker, public_root)
-        webhook_url = f"{public_root}{server.webhook_url_path}"
+        self._webhook_url = f"{public_root}{server.webhook_url_path}"
+        await self._register()
+        self.store.set_meta(META_WEBHOOK_URL, public_root)
+        self.store.set_meta(META_WEBHOOK_LOCAL_URL, server.local_url)
+        self.store.set_meta(META_WEBHOOK_STARTED_AT, utc_now())
+
+    async def _register(self) -> None:
+        assert self.transport is not None
+        if self._stopping:
+            raise TelegramWebhookError("The connection was stopped while it was starting.")
         await self.transport.set_webhook(
-            webhook_url,
-            secret_token=secret,
+            self._webhook_url,
+            secret_token=self._header_secret,
             allowed_updates=["message", "callback_query"],
             drop_pending_updates=False,
         )
-        self.store.set_meta(META_WEBHOOK_URL, webhook_url)
-        self.store.set_meta(META_WEBHOOK_LOCAL_URL, server.local_url)
-        self.store.set_meta(META_WEBHOOK_STARTED_AT, utc_now())
+        self._set_connection(CONNECTED)
+
+    def _set_connection(self, state: str, reason: str = "") -> None:
+        self._connection = state
+        self.store.set_meta(META_CONNECTION, state)
+        if state == CONNECTED:
+            self.store.set_meta(META_LAST_ERROR, "")
+            self.store.set_meta(META_LAST_ERROR_AT, "")
+            self.status = (
+                RemoteControlStatus.CONNECTED
+                if self.store.authorized_users()
+                else RemoteControlStatus.WAITING_FOR_PAIR
+            )
+            return
         self.status = (
-            RemoteControlStatus.CONNECTED
-            if self.store.authorized_users()
-            else RemoteControlStatus.WAITING_FOR_PAIR
+            RemoteControlStatus.STARTING if state == RECONNECTING else RemoteControlStatus.ERROR
         )
+        self._record_error(reason)
+
+    async def _watch_connection(self) -> None:
+        """Notice when messages can no longer arrive, and repair it."""
+        misses = 0
+        for check in itertools.count(1):
+            await asyncio.sleep(self.check_seconds)
+            try:
+                tunnel = self._cloudflare_tunnel
+                if tunnel is not None and not tunnel.alive():
+                    await self._reconnect("The tunnel to this computer closed.")
+                    misses = 0
+                    continue
+                reason = await self.check_address(public_address(self._webhook_url))
+                if reason:
+                    misses += 1
+                    if misses < MISSES_BEFORE_RECONNECT:
+                        continue
+                    reason = f"Messages cannot reach this computer: {reason}"
+                    if tunnel is None:
+                        # The user's own address. Only they can repair it.
+                        self._set_connection(UNREACHABLE, reason)
+                    else:
+                        await self._reconnect(reason)
+                        misses = 0
+                    continue
+                misses = 0
+                if self._connection != CONNECTED or check % CHECKS_PER_REGISTRATION == 0:
+                    await self._check_registration()
+            except Exception as exc:  # noqa: BLE001 - a watcher that dies watches nothing
+                self._record_error(exc)
+
+    async def _reconnect(self, reason: str) -> None:
+        delays = itertools.chain(RECONNECT_DELAYS, itertools.repeat(RECONNECT_DELAYS[-1]))
+        if self._connection != TAKEN_OVER:
+            self._set_connection(RECONNECTING, reason)
+        for delay in delays:
+            await asyncio.sleep(delay)
+            try:
+                if await self._taken_over():
+                    return
+                tunnel, self._cloudflare_tunnel = self._cloudflare_tunnel, None
+                if tunnel is not None:
+                    await asyncio.to_thread(tunnel.stop)
+                await self._connect()
+                return
+            except Exception as exc:  # noqa: BLE001 - keep trying until it works
+                self._record_error(exc)
+
+    async def _check_registration(self) -> None:
+        if await self._taken_over():
+            return
+        if self._registered_url == self._webhook_url:
+            self._set_connection(CONNECTED)
+        else:
+            await self._register()
+
+    async def _taken_over(self) -> bool:
+        """Whether another program has pointed this bot at itself.
+
+        It is reported and left alone. Taking the bot back would only make the
+        other program do the same, and messages would land at random.
+        """
+        assert self.transport is not None and self._webhook_server is not None
+        self._registered_url = url = str((await self.transport.get_webhook_info()).get("url") or "")
+        if not url or url.endswith(self._webhook_server.webhook_url_path):
+            return False
+        self._set_connection(
+            TAKEN_OVER,
+            f"Another program is receiving this bot's messages ({public_address(url)}). "
+            "Stop it there, or stop and start the bot here to take it back.",
+        )
+        return True
 
     async def _stop_webhook_runtime(self) -> None:
-        if self.transport is not None and self._webhook_server is not None:
-            try:
-                await self.transport.delete_webhook(drop_pending_updates=False)
-            except Exception:  # noqa: BLE001, S110 - shutdown should keep going
-                pass
-        server = self._webhook_server
-        tunnel = self._cloudflare_tunnel
-        self._webhook_server = None
-        self._cloudflare_tunnel = None
-        if server is not None:
-            await asyncio.to_thread(server.stop)
+        server, self._webhook_server = self._webhook_server, None
+        tunnel, self._cloudflare_tunnel = self._cloudflare_tunnel, None
+        # The local parts first. They always work, and the caller may not wait.
         if tunnel is not None:
             await asyncio.to_thread(tunnel.stop)
+        if server is not None:
+            await asyncio.to_thread(server.stop)
+            if self.transport is not None and self._connection != TAKEN_OVER:
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(self.transport.delete_webhook(), GOODBYE_SECONDS)
 
     async def _start_cloudflare_tunnel(self, local_url: str) -> str:
-        attempts = _webhook_tunnel_attempts()
-        last_error: BaseException | None = None
-        for attempt in range(attempts):
-            tunnel = self.tunnel_factory(local_url)
+        last_error: Exception | None = None
+        for _attempt in range(_webhook_tunnel_attempts()):
+            if self._stopping:
+                break
+            # Kept before it starts, so that `stop` can always find it.
+            self._cloudflare_tunnel = tunnel = self.tunnel_factory(local_url)
             public_root = await asyncio.to_thread(tunnel.start)
             try:
-                await asyncio.to_thread(self.webhook_ready_checker, public_root)
-            except Exception as exc:  # noqa: BLE001 - retry with a new quick-tunnel hostname
+                await wait_for_public_address(public_root, self.check_address)
+            except TelegramWebhookError as exc:  # a new address may work
                 last_error = exc
+                self._cloudflare_tunnel = None
                 await asyncio.to_thread(tunnel.stop)
-                if attempt + 1 >= attempts:
-                    break
                 continue
-            self._cloudflare_tunnel = tunnel
             return public_root
-        raise TelegramWebhookError(str(last_error) if last_error else "Cloudflare tunnel did not start.")
+        raise TelegramWebhookError(str(last_error) if last_error else "The tunnel did not start.")
 
     async def process_update(self, update: TelegramUpdate) -> None:
         if self._loop is None:
@@ -521,34 +618,15 @@ class TelegramService:
             "Task received. SHAMSU is starting now.\n\nUse /status anytime while it works.",
         )
 
-    async def _poll_loop(self) -> None:
-        assert self.transport is not None
-        self.status = RemoteControlStatus.CONNECTED if self.store.authorized_users() else RemoteControlStatus.WAITING_FOR_PAIR
-        while True:
-            try:
-                async for update in self.transport.updates():
-                    await self.process_update(update)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                self.status = RemoteControlStatus.ERROR
-                self.store.increment_metric("telegram_send_failures")
-                # Recorded, not just retried. This loop's favourite failure is
-                # a 409 from a webhook registered against the token, which it
-                # will otherwise retry silently until someone gives up on the
-                # bot. The settings page reads this back.
-                self._record_poll_error(exc)
-                await asyncio.sleep(2)
-                self.status = RemoteControlStatus.CONNECTED
-
-    def _record_poll_error(self, exc: BaseException) -> None:
-        message = f"{type(exc).__name__}: {exc}"
-        token = self.token or ""
-        if token:
-            message = message.replace(token, "<token>")
+    def _record_error(self, error: BaseException | str) -> None:
+        message = error if isinstance(error, str) else f"{type(error).__name__}: {error}"
+        path = self._webhook_server.path if self._webhook_server is not None else ""
+        for secret in (self.token, path, self._header_secret):
+            if secret:
+                message = message.replace(secret, "<hidden>")
         try:
-            self.store.set_meta(META_POLL_ERROR, message[:500])
-            self.store.set_meta(META_POLL_ERROR_AT, utc_now())
+            self.store.set_meta(META_LAST_ERROR, message[:500])
+            self.store.set_meta(META_LAST_ERROR_AT, utc_now())
         except Exception:  # noqa: BLE001 - reporting a failure must not raise one
             pass
 
@@ -667,12 +745,9 @@ class TelegramService:
                 "",
                 f"Status: {self._status_from_store().value}",
                 f"Owner: {owner}",
-                f"Transport: {self.transport_mode}",
                 f"Active remote users: {len(users)}",
                 "",
-                f"Webhook: {self.store.get_meta(META_WEBHOOK_URL, '-')}"
-                if self.transport_mode == TRANSPORT_WEBHOOK
-                else "Webhook: disabled",
+                f"Public address: {public_address(self.store.get_meta(META_WEBHOOK_URL, '')) or '-'}",
                 f"Bot token: configured ({self.token_source})" if self.token else "Bot token: missing",
             ]
         )
@@ -744,22 +819,12 @@ class TelegramService:
     def _chat_is_authorized(self, chat_id: int) -> bool:
         return any(int(user["telegram_chat_id"]) == int(chat_id) for user in self.store.authorized_users())
 
-    def _offset_getter(self) -> int:
-        raw = self.store.get_meta("telegram_update_offset", "0")
-        try:
-            return int(raw)
-        except ValueError:
-            return 0
-
-    def _offset_setter(self, offset: int) -> None:
-        self.store.set_meta("telegram_update_offset", str(int(offset)))
-
 
 def poller_status(workspace: Path | None = None) -> dict[str, Any]:
     """Whether the bot is running, and everything the settings page needs.
 
     A module function, not a method, because the process that asks is almost
-    never the process that polls: the web portal and the REPL are separate
+    never the process that runs the bot: the web portal and the REPL are separate
     programs, and the answer has to come from durable state rather than from an
     object one of them happens to hold.
 
@@ -783,34 +848,25 @@ def poller_status(workspace: Path | None = None) -> dict[str, Any]:
     store = TelegramStateStore(resolved)
     metrics = store.metrics()
     users = store.authorized_users()
-    mode = store.get_meta(META_TRANSPORT_MODE, "") or _normalize_transport_mode(None)
     return {
         "configured": bool(token),
         "token_source": source if token else "missing",
-        "transport": "webhook" if mode == TRANSPORT_WEBHOOK else "long polling",
-        "transport_mode": mode,
         "running": holder is not None,
+        "connection": store.get_meta(META_CONNECTION, "") if holder is not None else "",
         "owner_pid": holder.owner_pid if holder is not None else 0,
         "owner_surface": holder.owner_surface if holder is not None else "",
         "since": holder.heartbeat if holder is not None else "",
         "is_this_process": bool(holder is not None and holder.is_mine),
         "workspace": store.get_meta(META_POLLER_WORKSPACE, ""),
-        "webhook_url": store.get_meta(META_WEBHOOK_URL, ""),
+        "webhook_url": public_address(store.get_meta(META_WEBHOOK_URL, "")),
         "webhook_local_url": store.get_meta(META_WEBHOOK_LOCAL_URL, ""),
         "webhook_started_at": store.get_meta(META_WEBHOOK_STARTED_AT, ""),
         "paired_count": len(users),
         "messages_sent": int(metrics.get("telegram_messages_sent", 0)),
         "send_failures": int(metrics.get("telegram_send_failures", 0)),
-        "last_error": store.get_meta(META_POLL_ERROR, ""),
-        "last_error_at": store.get_meta(META_POLL_ERROR_AT, ""),
+        "last_error": store.get_meta(META_LAST_ERROR, ""),
+        "last_error_at": store.get_meta(META_LAST_ERROR_AT, ""),
     }
-
-
-def _normalize_transport_mode(value: str | None) -> str:
-    raw = (value or os.environ.get(TRANSPORT_ENV_VAR, "") or TRANSPORT_POLLING).strip().lower()
-    if raw in {"webhook", "webhooks", "cloudflare", "cloudflare-tunnel"}:
-        return TRANSPORT_WEBHOOK
-    return TRANSPORT_POLLING
 
 
 def _webhook_port() -> int:

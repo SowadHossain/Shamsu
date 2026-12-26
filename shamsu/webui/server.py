@@ -852,7 +852,7 @@ def _bot_workspace(portal: Any) -> Path:
 
 
 def _telegram_action(portal: Any, parts: list[str], body: dict) -> tuple[int, dict]:
-    """Run the bot, probe it, or fix the one setting that silently breaks it."""
+    """Run the bot or check it."""
     from shamsu.integrations.telegram import diagnostics
     from shamsu.integrations.telegram.local import bridge_manager
     from shamsu.integrations.telegram.service import HELD_ELSEWHERE, load_telegram_bot_token
@@ -869,7 +869,7 @@ def _telegram_action(portal: Any, parts: list[str], body: dict) -> tuple[int, di
             # 409 is the honest code, and it is also the code Telegram itself
             # returns for the same situation.
             payload["error"] = (
-                f"Another SHAMSU process (pid {started.holder_pid}) is already polling this bot."
+                f"Another SHAMSU process (pid {started.holder_pid}) is already running this bot."
             )
             return 409, payload
         return 200, payload
@@ -889,15 +889,6 @@ def _telegram_action(portal: Any, parts: list[str], body: dict) -> tuple[int, di
     if parts == ["test"]:
         token, _ = load_telegram_bot_token(workspace)
         return 200, {"probe": diagnostics.probe(token).to_dict()}
-
-    if parts == ["webhook", "delete"]:
-        token, _ = load_telegram_bot_token(workspace)
-        ok, message = diagnostics.delete_webhook(token)
-        return (200 if ok else 400), {
-            "ok": ok,
-            "message": message,
-            "probe": diagnostics.probe(token).to_dict() if ok else {},
-        }
 
     if parts == ["pairings"]:
         service = manager.service_for(workspace)

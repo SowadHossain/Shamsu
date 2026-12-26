@@ -171,11 +171,10 @@ class LiveTelegramCalled(ConnectionError):
 def _no_live_telegram(monkeypatch):
     """The suite must not reach a real bot, even if a token is lying around.
 
-    `diagnostics.probe()` and `delete_webhook()` are the first code here that
-    calls Telegram from a plain request handler rather than from the poll loop,
-    and `deleteWebhook` MUTATES someone's bot. A test that ran it against a
-    developer's real token would silently reconfigure their bot, which is the
-    same class of harm as `unload_model` evicting their model from VRAM.
+    Starting the bot calls `setWebhook`, which MUTATES someone's bot. A test
+    that ran it against a developer's real token would silently take their bot
+    over, which is the same class of harm as `unload_model` evicting their model
+    from VRAM. Nor may a test publish this computer: no real tunnel starts.
 
     Tests exercise these by passing `base_url=` at a local fake, which is
     exactly why that parameter exists.
@@ -206,8 +205,7 @@ def _no_live_telegram(monkeypatch):
     monkeypatch.setattr(httpx.Client, "post", guarded_post, raising=False)
     monkeypatch.setattr(httpx.Client, "send", guarded_send, raising=False)
 
-    # The poll loop is async and uses its own client. A test that configures a
-    # token and starts the bridge would otherwise long-poll the real API.
+    # The bot itself is async and uses its own client.
     real_async_post = httpx.AsyncClient.post
 
     async def guarded_async_post(self, url, *args, **kwargs):
@@ -217,6 +215,9 @@ def _no_live_telegram(monkeypatch):
         return await real_async_post(self, url, *args, **kwargs)
 
     monkeypatch.setattr(httpx.AsyncClient, "post", guarded_async_post, raising=False)
+    monkeypatch.setenv("SHAMSU_CLOUDFLARED", "no-tunnels-in-tests")
+    for name in ("URL", "HOST", "PORT"):
+        monkeypatch.delenv(f"SHAMSU_TELEGRAM_WEBHOOK_{name}", raising=False)
     yield
 
 
