@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import subprocess
 import time
 from collections.abc import Callable
@@ -339,13 +340,81 @@ class LocalShamsuSessionGateway:
         render the same events, so the parity is a property of the design
         rather than of two lists that happen to agree.
         """
+        session_id = str(getattr(logger, "session_id", "") or "")
+        # Register the turn so a SECOND message arriving mid-turn can see it.
+        #
+        # `route_user_message` already asks `active_runs_for_session` whether
+        # something is in flight and merges the new message in as feedback if so
+        # - but nothing on the simple-mode path had ever registered, because
+        # `register_run` is reached only through `RunController`, which belongs
+        # to the legacy engine. So the check asked an empty registry and every
+        # Telegram message started a concurrent turn on the same workspace.
+        #
+        # Live 2026-08-24, `demo-3/asteroid`: turn 6 started at 03:23:17 while
+        # turn 5 was still running (03:21:40 -> 03:32:31). Nine minutes of
+        # overlap, both editing `src/main.js`, and all three
+        # `old_string not found in src/main.js. The file was NOT changed`
+        # failures that session were one turn patching a file the other had
+        # moved underneath it.
+        #
+        # Before the wait for the job slot, so /cancel reaches a waiting run.
+        from shamsu.control.slot import LOST, JobSlot
+        from shamsu.runtime.run_control import (
+            RunStatus,
+            complete_run,
+            register_run,
+        )
+
+        # A ledger is the usual source of the id, but `_run_simple` is also
+        # called directly with none, and a turn with no ledger still has to be
+        # visible to the next message.
+        run_id = str(getattr(ledger, "run_id", "") or "") or (
+            f"turn-{session_id or 'session'}-{int(time.time() * 1000)}"
+        )
+        slot = JobSlot("telegram", self.workspace, session_id)
+        run = register_run(run_id, session_logger=logger, action_ledger=ledger)
+        try:
+            if not slot.wait_blocking(
+                lambda text: self._say_waiting(text, metadata), run.cancel_event.is_set
+            ):
+                raise asyncio.CancelledError
+            result = self._run_loop(text, logger, tools, ledger, progress, metadata, run, slot)
+        except asyncio.CancelledError:
+            complete_run(run_id, RunStatus.CANCELLED, "Stopped by the user.")
+            if slot.lost:
+                return LOST
+            return "Stopped. Changes made before you stopped are kept."
+        except BaseException:
+            # Including KeyboardInterrupt and the cancellation a /stop raises: a
+            # turn that stays registered blocks every later message on this
+            # session as "feedback" to a run that is not there any more.
+            complete_run(run_id, RunStatus.FAILED, "Turn ended without finishing.")
+            raise
+        finally:
+            slot.release()
+        if result.tests_failed:
+            complete_run(run_id, RunStatus.FAILED, "The project's tests still fail.")
+        else:
+            complete_run(run_id, RunStatus.COMPLETED, "Turn finished.")
+        return result.final
+
+    def _say_waiting(self, text: str, metadata) -> None:
+        send = getattr(self, "send_message", None)
+        chat_id = int(getattr(metadata, "telegram_chat_id", 0) or 0)
+        if send is None or not chat_id:
+            return
+        with contextlib.suppress(Exception):  # a notice must not lose the message
+            send(OutboundMessage(chat_id, f"{text} Yours starts when that is done. /cancel to stop waiting."))
+
+    def _run_loop(self, text, logger, tools, ledger, progress, metadata, run, slot) -> Any:
+        """One turn, once the slot is ours: the chat is read here, not earlier."""
         from shamsu.agents.chat_loop import _default_ollama_client
         from shamsu.agents.simple_chat import SimpleChatLoop
         from shamsu.llm.manager import OLLAMA_BASE_URL
         from shamsu.runtime.timeouts import TimeoutConfig
         from shamsu.runtime.turn_stream import TurnStream
 
-        session_id = str(getattr(logger, "session_id", "") or "")
+        session_id = slot.session_id
         stream = TurnStream(self.workspace, session_id, persist=bool(session_id))
         card = self._attach_turn_card(stream, text, metadata)
         if card is not None:
@@ -375,51 +444,10 @@ class LocalShamsuSessionGateway:
                 RunControlFeedback(ledger.run_id) if ledger is not None else None
             ),
         )
-        # Register the turn so a SECOND message arriving mid-turn can see it.
-        #
-        # `route_user_message` already asks `active_runs_for_session` whether
-        # something is in flight and merges the new message in as feedback if so
-        # - but nothing on the simple-mode path had ever registered, because
-        # `register_run` is reached only through `RunController`, which belongs
-        # to the legacy engine. So the check asked an empty registry and every
-        # Telegram message started a concurrent turn on the same workspace.
-        #
-        # Live 2026-08-24, `demo-3/asteroid`: turn 6 started at 03:23:17 while
-        # turn 5 was still running (03:21:40 -> 03:32:31). Nine minutes of
-        # overlap, both editing `src/main.js`, and all three
-        # `old_string not found in src/main.js. The file was NOT changed`
-        # failures that session were one turn patching a file the other had
-        # moved underneath it.
-        from shamsu.runtime.run_control import (
-            RunStatus,
-            complete_run,
-            register_run,
-        )
-
-        # A ledger is the usual source of the id, but `_run_simple` is also
-        # called directly with none, and a turn with no ledger still has to be
-        # visible to the next message.
-        run_id = str(getattr(ledger, "run_id", "") or "") or (
-            f"turn-{session_id or 'session'}-{int(time.time() * 1000)}"
-        )
-        run = register_run(run_id, session_logger=logger, action_ledger=ledger)
-        try:
-            run.on_cancel = loop.cancel
-            result = asyncio.run(loop.run(text))
-        except asyncio.CancelledError:
-            complete_run(run_id, RunStatus.CANCELLED, "Stopped by the user.")
-            return "Stopped. Changes made before you stopped are kept."
-        except BaseException:
-            # Including KeyboardInterrupt and the cancellation a /stop raises: a
-            # turn that stays registered blocks every later message on this
-            # session as "feedback" to a run that is not there any more.
-            complete_run(run_id, RunStatus.FAILED, "Turn ended without finishing.")
-            raise
-        if result.tests_failed:
-            complete_run(run_id, RunStatus.FAILED, "The project's tests still fail.")
-        else:
-            complete_run(run_id, RunStatus.COMPLETED, "Turn finished.")
-        return result.final
+        run.on_cancel = slot.on_lost = loop.cancel
+        if run.cancel_event.is_set():  # cancelled before there was a loop to tell
+            raise asyncio.CancelledError
+        return asyncio.run(loop.run(text))
 
     def _attach_turn_card(self, stream, prompt: str, metadata) -> Any:
         """The live card, when there is somewhere to send it."""

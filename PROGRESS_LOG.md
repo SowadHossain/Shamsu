@@ -4,6 +4,18 @@ One entry per completed task, newest at the top. Raw model/test output lives in
 `logs/test-runs/<date>-<task>.log`. Since 2026-12-25 that folder is kept locally
 and not published; older logs are in git history at `cead4b7`.
 
+### 2026-12-27 - One job at a time, whichever screen it was started from
+Files edited: `shamsu/control/{slot (new),runner}.py`, `shamsu/webui/compare.py`,
+`shamsu/cli/{repl,noninteractive}.py`, `shamsu/integrations/telegram/sessions.py`, `CHANGELOG.md`,
+`tests/test_one_job_at_a_time.py`
+What changed: only the web page took the lock, so a job from the terminal, Telegram or a script
+could run next to another one in the same files. All of them, `/generate-prd` and
+`/django fix-tests` now share one lock, say what they wait for, and can be cancelled while waiting.
+Not covered: `/web` research in the terminal still uses the model without waiting (it edits nothing),
+and several messages queued in one web chat run before a waiting terminal gets its turn.
+Tests: 13 new ones, 3 with real separate Shamsu processes (one killed halfway), using a stand-in
+model server. The old code let two run at once. Full suite on Windows: 3909 tests, 3907 passed, 2 skipped | Log: logs/test-runs/2026-12-27-one-job-at-a-time.log
+
 ### 2026-12-27 - No longer says "done" while the project's tests fail
 Files edited: `shamsu/agents/{simple_chat,simple_tests}.py`,
 `shamsu/integrations/telegram/sessions.py`, `shamsu/webui/static/app.js`, `CHANGELOG.md`,

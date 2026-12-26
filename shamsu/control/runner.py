@@ -26,10 +26,10 @@ from pathlib import Path
 from typing import Any, Callable
 
 from shamsu.control.approvals import SharedApprovalBroker
+from shamsu.control.slot import JobSlot
 from shamsu.control.store import (
     CANCELLED,
     DONE,
-    LEASE_HEARTBEAT_SECONDS,
     MACHINE_LEASE_KEY,
     ControlStore,
     QueuedPrompt,
@@ -152,9 +152,9 @@ class QueuedRunner:
         holder = self.store.lease_holder(workspace, session_id)
         if holder is not None:
             return f"queued - this thread is running on {holder.owner_surface} ({depth} waiting)"
-        machine = self.store.lease_holder(MACHINE_WORKSPACE, MACHINE_SESSION)
-        if machine is not None:
-            return f"queued - another run is using the model ({depth} waiting)"
+        if self.store.lease_holder(MACHINE_WORKSPACE, MACHINE_SESSION) is not None:
+            who = JobSlot(self.surface, store=self.store).holder()
+            return f"queued - {who} is using the model ({depth} waiting)"
         return f"queued ({depth} waiting)"
 
     # -- running ---------------------------------------------------------
@@ -175,23 +175,13 @@ class QueuedRunner:
                 # Already draining this thread: the prompt will be picked up by
                 # the loop that is running, but it is queued, not started.
                 return ALREADY_DRAINING
-            # A database lease is process-reentrant. Different worker threads
-            # in this process must still share one model slot.
-            if any(worker.is_alive() for worker in self._workers.values()):
+            slot = JobSlot(self.surface, workspace, session_id, store=self.store)
+            if not slot.take():
                 return BUSY
-            machine = self.store.lease_holder(MACHINE_WORKSPACE, MACHINE_SESSION)
-            if machine is not None:
-                return BUSY
-            if not self.store.acquire_lease(workspace, session_id, self.surface):
-                return BUSY
-            if not self.store.acquire_lease(
-                MACHINE_WORKSPACE, MACHINE_SESSION, self.surface, reentrant=False,
-            ):
-                self.store.release_lease(workspace, session_id)
-                return BUSY
+            slot.on_lost = lambda: self.cancel(workspace, session_id)
             worker = threading.Thread(
                 target=self._drain,
-                args=(Path(workspace).resolve(), session_id, on_event),
+                args=(Path(workspace).resolve(), session_id, on_event, slot),
                 name=f"shamsu-run-{session_id[:12]}",
                 daemon=True,
             )
@@ -204,12 +194,11 @@ class QueuedRunner:
         workspace: Path,
         session_id: str,
         on_event: Callable[[str], None] | None,
+        slot: JobSlot,
     ) -> None:
-        """Run every queued prompt for this thread, then let the lease go."""
-        beat = _Heartbeat(self.store, workspace, session_id)
-        beat.start()
+        """Run every queued prompt for this thread, then let the slot go."""
         try:
-            while not self._stopping.is_set():
+            while not self._stopping.is_set() and not slot.lost:
                 item = self.store.claim_next(workspace, session_id)
                 if item is None:
                     break
@@ -225,9 +214,7 @@ class QueuedRunner:
                     if on_event is not None:
                         with_suppressed(on_event, f"run failed: {item.text[:80]}")
         finally:
-            beat.stop()
-            self.store.release_lease(workspace, session_id)
-            self.store.release_lease(MACHINE_WORKSPACE, MACHINE_SESSION)
+            slot.release()
             with self._lock:
                 self._workers.pop((str(workspace), session_id), None)
             self._wake.set()
@@ -353,30 +340,6 @@ class QueuedRunner:
     def busy(self) -> bool:
         with self._lock:
             return any(worker.is_alive() for worker in self._workers.values())
-
-
-class _Heartbeat(threading.Thread):
-    """Keeps a lease alive while a turn runs.
-
-    Without it a turn longer than the stale window would look abandoned and a
-    second surface would take the thread out from under it - which is the exact
-    failure the lease exists to prevent, arrived at from the other direction.
-    """
-
-    def __init__(self, store: ControlStore, workspace: Path, session_id: str) -> None:
-        super().__init__(name="shamsu-lease-beat", daemon=True)
-        self.store = store
-        self.workspace = workspace
-        self.session_id = session_id
-        self._stop = threading.Event()
-
-    def run(self) -> None:
-        while not self._stop.wait(LEASE_HEARTBEAT_SECONDS):
-            self.store.renew_lease(self.workspace, self.session_id)
-            self.store.renew_lease(MACHINE_WORKSPACE, MACHINE_SESSION)
-
-    def stop(self) -> None:
-        self._stop.set()
 
 
 def with_suppressed(callback: Callable[[Any], None], value: Any) -> None:

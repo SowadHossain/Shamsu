@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import sys
 import time
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass, field
@@ -18,6 +19,7 @@ from shamsu.action_ledger import store as ledger_store
 from shamsu.indexer.policy import DEFAULT_EXCLUDED_FILES, walk_workspace_files
 from shamsu.action_ledger.context import clear_current_run, set_current_run
 from shamsu.action_ledger.ledger import start_run
+from shamsu.control.slot import LOST, JobSlot, reserved_slot
 from shamsu.runtime.models import initialize_model_tier
 from shamsu.memory.queue import flush_memory_queues
 from shamsu.safety.approval_context import approval_override
@@ -195,6 +197,28 @@ async def run_prompt(
     session: str | None = None,
     dry_run: bool = False,
 ) -> HeadlessRunResult:
+    """Run one prompt once no other job is running on this computer.
+
+    Holds the slot until the result is assembled: the files are compared before
+    and after, and another job's edits must not be counted as this one's.
+    """
+    with reserved_slot("script") as slot:
+        return await _run_prompt(
+            workspace, prompt, slot,
+            approval=approval, timeout_s=timeout_s, session=session, dry_run=dry_run,
+        )
+
+
+async def _run_prompt(
+    workspace: Path,
+    prompt: str,
+    slot: JobSlot,
+    *,
+    approval: ApprovalMode | Sequence[bool],
+    timeout_s: float,
+    session: str | None,
+    dry_run: bool,
+) -> HeadlessRunResult:
     """Run one prompt through the same dispatcher used by the interactive REPL.
 
     Human-facing Rich output is captured. The returned object is assembled from
@@ -259,6 +283,7 @@ async def run_prompt(
     ledger = start_run(root, clean_prompt, session_logger=logger)
     set_current_run(ledger)
     error = ""
+    waiting = ""
     timeout_phase = ""
     browser_tool: BrowserTool | None = None
     recorder: DryRunRecorder | None = None
@@ -303,6 +328,18 @@ async def run_prompt(
                             status="success" if handled else "failed",
                         )
                 else:
+                    # Waiting counts against the limit the caller set.
+                    deadline = time.monotonic() + max(float(timeout_s), 0.01)
+
+                    def say(text: str) -> None:
+                        nonlocal waiting
+                        waiting = text
+                        print(text, file=sys.stderr, flush=True)
+
+                    slot.workspace, slot.session_id = root, logger.session_id
+                    await asyncio.wait_for(slot.wait(say), max(float(timeout_s), 0.01))
+                    if waiting:
+                        before = _workspace_snapshot(root)
                     await asyncio.wait_for(
                         _handle_request(
                             clean_prompt,
@@ -313,12 +350,19 @@ async def run_prompt(
                             previous_user_prompt=previous_user_prompt,
                             session_logger=logger,
                         ),
-                        timeout=max(float(timeout_s), 0.01),
+                        timeout=max(deadline - time.monotonic(), 0.01),
                     )
             except TimeoutError:
                 timeout_phase = "request"
                 error = f"Request timed out after {timeout_s:g}s"
+                if not slot.held and waiting:
+                    error += f". {waiting}"
                 ledger.finish(error, status="timed_out")
+            except asyncio.CancelledError:
+                if not slot.lost:
+                    raise
+                error = LOST
+                ledger.fail(error)
             except Exception as exc:
                 error = f"{type(exc).__name__}: {exc}"
                 failed_tools = [
