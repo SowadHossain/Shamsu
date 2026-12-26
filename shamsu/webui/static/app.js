@@ -1415,11 +1415,18 @@ async function loadTelegram() {
     el("tg-run").textContent = error.message;
     return;
   }
-  state.telegram = telegram;
   renderTelegram(telegram);
 }
 
+const BOT_CONNECTION = {
+  connected: "Connected",
+  reconnecting: "Connection lost, reconnecting",
+  unreachable: "Telegram can't reach this computer",
+  "taken-over": "Another program is receiving this bot's messages",
+};
+
 function renderTelegram(telegram) {
+  state.telegram = telegram;
   el("set-telegram").textContent = telegram.configured
     ? "Bot token saved"
     : "No bot token yet";
@@ -1430,9 +1437,9 @@ function renderTelegram(telegram) {
 
   const facts = el("tg-facts");
   facts.replaceChildren();
-  // Stated, not detected: SHAMSU only ever long-polls, and leaving that
-  // ambiguous is how a registered webhook went unnoticed.
-  addFact(facts, "Transport", telegram.transport);
+  if (telegram.running) {
+    addFact(facts, "Status", BOT_CONNECTION[telegram.connection] || "Connecting");
+  }
   addFact(facts, "Project", telegram.workspace || "not started yet");
   addFact(facts, "Paired", String(telegram.paired_count));
   addFact(facts, "Sent", String(telegram.messages_sent));
@@ -1524,6 +1531,7 @@ async function bindBot() {
 async function testBot() {
   try {
     const { probe } = await post("/api/telegram/test", {});
+    await loadTelegram(); // the answer is compared with where the bot is now
     renderProbe(probe);
   } catch (error) {
     notice(error.message, true);
@@ -1531,37 +1539,34 @@ async function testBot() {
 }
 
 function renderProbe(probe) {
-  const line = el("tg-webhook");
-  if (!probe.ok) {
-    line.hidden = false;
-    line.textContent = `Telegram refused: ${probe.error}`;
-    el("tg-fix").hidden = true;
-    return;
-  }
-  if (probe.webhook_blocks_polling) {
-    // The failure this whole panel exists for: getUpdates returns 409 while a
-    // webhook stands, the poll loop retries forever, and the bot looks fine.
-    line.hidden = false;
-    line.textContent =
-      `A webhook is registered (${probe.webhook_url}), so long polling cannot ` +
-      `receive anything. ${probe.pending_updates} update(s) are waiting.`;
-    el("tg-fix").hidden = false;
-    return;
-  }
+  const line = el("tg-probe");
   line.hidden = false;
-  line.textContent = `@${probe.bot_username} answered, no webhook registered.`;
-  el("tg-fix").hidden = true;
-}
-
-async function deleteWebhook() {
-  try {
-    const payload = await post("/api/telegram/webhook/delete", {});
-    notice(payload.message);
-    if (payload.probe && payload.probe.ok) renderProbe(payload.probe);
-    loadTelegram();
-  } catch (error) {
-    notice(error.message, true);
+  if (!probe.ok) {
+    line.className = "note danger";
+    line.textContent = `Telegram refused: ${probe.error}`;
+    return;
   }
+  const { running, webhook_url: ours } = state.telegram || {};
+  const said = [`@${probe.bot_username} works.`];
+  let good = true;
+  if (!running) {
+    said.push("It isn't running. Press Start to receive messages.");
+  } else if (probe.webhook_url === ours) {
+    said.push("Telegram sends its messages to this computer.");
+  } else {
+    good = false;
+    said.push(
+      probe.webhook_url
+        ? `Telegram sends its messages to another address: ${probe.webhook_url}. Stop the bot and start it to take them back.`
+        : "Telegram has no address for it yet. Shamsu checks this every few minutes.",
+    );
+  }
+  if (probe.pending_updates) {
+    said.push(`Messages waiting: ${probe.pending_updates}.`);
+    if (probe.webhook_last_error) said.push(`Last problem: ${probe.webhook_last_error}.`);
+  }
+  line.className = good ? "note" : "note danger";
+  line.textContent = said.join(" ");
 }
 
 async function pairDevice() {
@@ -1782,7 +1787,6 @@ function wire() {
   on("tg-stop", "click", stopBot);
   on("tg-bind", "click", bindBot);
   on("tg-test", "click", testBot);
-  on("tg-fix", "click", deleteWebhook);
   on("tg-pair", "click", pairDevice);
   on("ol-unload", "click", unloadModels);
   on("lock-clear", "click", clearStaleLocks);

@@ -4,6 +4,20 @@ One entry per completed task, newest at the top. Raw model/test output lives in
 `logs/test-runs/<date>-<task>.log`. Since 2026-12-25 that folder is kept locally
 and not published; older logs are in git history at `cead4b7`.
 
+### 2026-12-27 - Telegram uses a webhook only, and repairs its connection
+Files edited: `shamsu/integrations/telegram/{service,webhook,transport,local,diagnostics,storage}.py`,
+`shamsu/webui/{server,api}.py`, `shamsu/webui/static/{app.js,app.html}`, `shamsu/cli/tui.py`,
+`TELEGRAM_BOT.md`, `CHANGELOG.md`, `tests/{test_telegram_connection (new),test_telegram_binding,
+test_telegram_diagnostics,test_telegram_install_scope,test_telegram_files,test_webui_settings,conftest}.py`
+What changed: polling is removed. The bot now checks its connection every 30 seconds, opens a new
+tunnel when it drops, and tells Telegram the new address without dropping waiting messages. It
+reports, and does not fight, another program using the same bot. The address and the header now use
+different secrets, and neither is shown. Also fixed: after one failed start, every later try failed.
+Not changed: a message is still lost if Shamsu crashes while handling it (needs approval).
+Tests: 16 new ones with a real tunnel process against a local stand-in for Telegram; 10 of the first
+15 fail with the watcher and the retry fix taken out; no real bot and no real cloudflared;
+full suite 3,944: 3,942 passed, 2 skipped | Log: logs/test-runs/2026-12-27-telegram-webhook-only.log
+
 ### 2026-12-27 - Files sent through Telegram arrive, and the model knows where they are
 Files edited: `shamsu/integrations/telegram/{files,transport,controller,service}.py`,
 `shamsu/tools/agent_tools.py`, `shamsu/agents/plan_anchor.py`, `CHANGELOG.md`,

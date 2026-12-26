@@ -1,4 +1,4 @@
-"""Rebinding the bot to another project, and who is allowed to poll it.
+"""Rebinding the bot to another project, and who is allowed to run it.
 
 Two properties worth pinning, because both were true only after the P2 work
 moved this state to install scope and either could regress silently:
@@ -6,9 +6,8 @@ moved this state to install scope and either could regress silently:
 1. **Rebinding does not unpair.** Before the state DB became install-scoped,
    switching project would have dropped the phone. A settings button that
    quietly logs your phone out is worse than no button.
-2. **One poller per token.** Telegram answers the second `getUpdates` caller
-   with 409, and `_poll_loop` swallows it and retries forever - so the loser
-   looks connected and receives nothing.
+2. **One process per bot.** Telegram sends a bot's messages to one address, so
+   two processes would keep taking the bot from each other.
 """
 from __future__ import annotations
 
@@ -98,8 +97,15 @@ def test_a_pairing_code_cannot_be_used_twice(tmp_path: Path) -> None:
     assert "already been used" in second.reason
 
 
+async def reachable(_address: str) -> str:
+    return ""
+
+
 def service_with_fake_transport(project: Path) -> TelegramService:
-    return TelegramService(project, transport=FakeTelegramTransport(), token="123456:AAH-fake")
+    return TelegramService(
+        project, transport=FakeTelegramTransport(), token="123456:AAH-fake",
+        tunnel_factory=FakeTunnel, check_address=reachable,
+    )
 
 
 class FakeTunnel:
@@ -115,13 +121,16 @@ class FakeTunnel:
     def stop(self) -> None:
         self.stopped = True
 
+    def alive(self) -> bool:
+        return self.started and not self.stopped
+
 
 class InvalidTokenTransport(FakeTelegramTransport):
     async def get_me(self) -> dict[str, object]:
         raise RuntimeError("Telegram getMe failed: Unauthorized")
 
 
-def test_starting_the_poller_takes_the_install_wide_lease(tmp_path: Path) -> None:
+def test_starting_the_bot_takes_the_install_wide_lease(tmp_path: Path) -> None:
     project = workspace(tmp_path, "alpha")
     service = service_with_fake_transport(project)
 
@@ -153,7 +162,7 @@ def test_start_fails_fast_when_the_bot_token_is_invalid(tmp_path: Path) -> None:
     assert "Unauthorized" in service.store.get_meta("last_poll_error")
 
 
-def test_webhook_mode_registers_telegram_webhook_and_cloudflare_tunnel(tmp_path: Path) -> None:
+def test_starting_gives_telegram_the_tunnel_address(tmp_path: Path) -> None:
     project = workspace(tmp_path, "alpha")
     transport = FakeTelegramTransport()
     tunnels: list[FakeTunnel] = []
@@ -167,21 +176,20 @@ def test_webhook_mode_registers_telegram_webhook_and_cloudflare_tunnel(tmp_path:
         project,
         transport=transport,
         token="123456:AAH-fake",
-        transport_mode="webhook",
         tunnel_factory=tunnel_factory,
-        webhook_ready_checker=lambda _url: None,
+        check_address=reachable,
     )
 
     async def run() -> None:
         started = await service.start()
         assert started.outcome == "started"
-        assert started.transport == "webhook"
         assert transport.webhook_url.startswith("https://shamsu-test.trycloudflare.com/telegram/")
         assert transport.webhook_secret
         assert tunnels and tunnels[0].started
         assert tunnels[0].local_url.startswith("http://127.0.0.1:")
-        assert service.store.get_meta("telegram_webhook_url") == transport.webhook_url
-        assert service.store.get_meta("telegram_transport_mode") == "webhook"
+        # Kept without its path, and the path alone is not enough to pose as Telegram.
+        assert service.store.get_meta("telegram_webhook_url") == tunnels[0].start()
+        assert transport.webhook_secret not in transport.webhook_url
         await service.stop()
 
     asyncio.run(run())
@@ -305,7 +313,7 @@ def test_the_bound_workspace_is_recorded_where_another_process_can_read_it(
     assert poller_status(project)["workspace"] == str(project.resolve())
 
 
-def test_a_second_poller_in_another_process_is_refused(tmp_path: Path, monkeypatch) -> None:
+def test_a_second_bot_in_another_process_is_refused(tmp_path: Path, monkeypatch) -> None:
     """Same-process re-entry is allowed (the lease is re-entrant by pid), so the
     collision that matters is faked by pretending another pid holds it."""
     project = workspace(tmp_path, "alpha")
@@ -343,18 +351,17 @@ def test_poller_status_reports_not_running_when_nothing_holds_the_lease(tmp_path
 
     status = poller_status(workspace(tmp_path, "alpha"))
     assert status["running"] is False
-    assert status["transport"] == "long polling"
+    assert status["connection"] == ""
 
 
-def test_a_poll_failure_is_recorded_where_the_settings_page_can_read_it(
+def test_a_failure_is_recorded_where_the_settings_page_can_read_it(
     tmp_path: Path,
 ) -> None:
-    """A 409 from a registered webhook is retried silently forever. Recording it
-    is the only reason anyone would ever find out."""
+    """Recording it is the only reason anyone would ever find out."""
     project = workspace(tmp_path, "alpha")
     service = service_with_fake_transport(project)
 
-    service._record_poll_error(RuntimeError("Conflict: terminated by other getUpdates request"))
+    service._record_error(RuntimeError("Conflict: something else"))
 
     from shamsu.integrations.telegram.service import poller_status
 
@@ -365,7 +372,7 @@ def test_a_recorded_error_never_contains_the_token(tmp_path: Path) -> None:
     project = workspace(tmp_path, "alpha")
     service = service_with_fake_transport(project)
 
-    service._record_poll_error(RuntimeError("failed calling /bot123456:AAH-fake/getUpdates"))
+    service._record_error(RuntimeError("failed calling /bot123456:AAH-fake/setWebhook"))
 
     from shamsu.integrations.telegram.service import poller_status
 

@@ -135,10 +135,7 @@ def phone(tmp_path, telegram, model):
 
     def send(*messages: dict, paired: bool = True, between=None) -> list[str]:
         async def deliver():
-            transport = TelegramBotApiTransport(
-                bot_token=TOKEN, offset_getter=lambda: 0, offset_setter=lambda _v: None,
-                base_url=telegram.url,
-            )
+            transport = TelegramBotApiTransport(bot_token=TOKEN, base_url=telegram.url)
             service = TelegramService(project, token=TOKEN, transport=transport)
             user, chat = TelegramUser(100, first_name="Sam"), TelegramChat(200)
             if paired:

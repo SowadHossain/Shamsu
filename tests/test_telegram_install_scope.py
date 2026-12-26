@@ -287,10 +287,10 @@ def test_the_configure_command_defaults_to_the_install(tmp_path, home, monkeypat
 
     monkeypatch.delenv(TOKEN_ENV_VAR, raising=False)
     monkeypatch.setattr(local._MANAGER, "stop", lambda: None)
-    monkeypatch.setattr(local._MANAGER, "start", lambda *a, **k: None)
+    monkeypatch.setattr(local._MANAGER, "start", lambda *a, **k: local.PollerStart("started"))
     monkeypatch.setattr(
         local._MANAGER,
-        "reload_service",
+        "service_for",
         lambda *a, **k: type("S", (), {"local_panel": lambda self, sub: type("P", (), {"message": "ok"})()})(),
     )
     console = _RecordingConsole()
@@ -309,10 +309,10 @@ def test_the_workspace_flag_pins_the_token_to_this_project(tmp_path, home, monke
 
     monkeypatch.delenv(TOKEN_ENV_VAR, raising=False)
     monkeypatch.setattr(local._MANAGER, "stop", lambda: None)
-    monkeypatch.setattr(local._MANAGER, "start", lambda *a, **k: None)
+    monkeypatch.setattr(local._MANAGER, "start", lambda *a, **k: local.PollerStart("started"))
     monkeypatch.setattr(
         local._MANAGER,
-        "reload_service",
+        "service_for",
         lambda *a, **k: type("S", (), {"local_panel": lambda self, sub: type("P", (), {"message": "ok"})()})(),
     )
     console = _RecordingConsole()

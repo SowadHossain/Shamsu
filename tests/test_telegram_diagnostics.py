@@ -1,21 +1,13 @@
-"""The webhook trap, and the one-click way out of it.
-
-SHAMSU long-polls. A webhook registered against the same bot token makes
-`getUpdates` return 409 for as long as it stands, and the poll loop retries
-that forever without saying anything - so the bot reports connected and
-receives nothing. These tests pin the detection and the fix.
+"""What "Test connection" on the settings page asks Telegram.
 
 Every test points `base_url` at a local fake. `conftest._no_live_telegram`
-refuses `api.telegram.org` outright, because `deleteWebhook` MUTATES a real
-bot and a suite that can do that to a developer's phone is not hermetic.
+refuses `api.telegram.org` outright.
 """
 from __future__ import annotations
 
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-import pytest
 
 from shamsu.integrations.telegram import diagnostics
 
@@ -79,7 +71,6 @@ def healthy(**hook) -> dict[str, dict]:
     return {
         "getMe": {"ok": True, "result": {"username": "shamsu_bot", "first_name": "SHAMSU"}},
         "getWebhookInfo": {"ok": True, "result": {"url": "", "pending_update_count": 0, **hook}},
-        "deleteWebhook": {"ok": True, "result": True},
     }
 
 
@@ -88,36 +79,22 @@ def test_probe_reports_a_working_bot() -> None:
         result = diagnostics.probe(TOKEN, base_url=fake.base_url)
     assert result.ok
     assert result.bot_username == "shamsu_bot"
-    assert not result.webhook_blocks_polling
+    assert result.webhook_url == ""
 
 
 def test_probe_asks_both_questions_in_one_call() -> None:
-    """Knowing the token is valid while not knowing a webhook is eating every
-    update is exactly the half-answer this exists to prevent."""
+    """A valid token says nothing about where the messages go."""
     with FakeTelegram(healthy()) as fake:
         diagnostics.probe(TOKEN, base_url=fake.base_url)
         assert fake.calls == ["getMe", "getWebhookInfo"]
 
 
-def test_a_registered_webhook_is_reported_as_blocking_polling() -> None:
-    responses = healthy(url="https://someone-elses-tunnel.example/hook", pending_update_count=12)
+def test_it_says_where_the_messages_go_without_the_secret_part() -> None:
+    responses = healthy(url="https://elsewhere.example/hook/s3cret", pending_update_count=12)
     with FakeTelegram(responses) as fake:
         result = diagnostics.probe(TOKEN, base_url=fake.base_url)
-    assert result.ok  # the token is fine; the bot is not receiving anything
-    assert result.webhook_blocks_polling
+    assert result.to_dict()["webhook_url"] == "https://elsewhere.example"
     assert result.pending_updates == 12
-
-
-def test_delete_webhook_keeps_the_updates_that_piled_up() -> None:
-    """Queued updates are real messages somebody sent. Dropping them by default
-    would turn a fix into a small data loss."""
-    import inspect
-
-    with FakeTelegram(healthy(url="https://x.example/hook")) as fake:
-        ok, message = diagnostics.delete_webhook(TOKEN, base_url=fake.base_url)
-    assert ok
-    assert "long polling" in message
-    assert inspect.signature(diagnostics.delete_webhook).parameters["drop_pending"].default is False
 
 
 def test_a_refusal_from_telegram_is_reported_not_raised() -> None:
@@ -130,7 +107,6 @@ def test_a_refusal_from_telegram_is_reported_not_raised() -> None:
 
 def test_no_token_is_answered_without_a_request() -> None:
     assert diagnostics.probe("").error == "no bot token configured"
-    assert diagnostics.delete_webhook("")[0] is False
 
 
 def test_the_token_never_leaves_this_module_in_an_error() -> None:
@@ -155,10 +131,9 @@ def test_the_real_api_is_refused_by_the_suite_guard() -> None:
     assert len(BLOCKED_CALLS) > before
 
 
-@pytest.mark.parametrize("method", ["probe", "delete_webhook"])
-def test_base_url_is_a_keyword_seam(method: str) -> None:
-    """Both entry points must be redirectable, or the suite cannot test them."""
+def test_base_url_is_a_keyword_seam() -> None:
+    """It must be redirectable, or the suite cannot test it."""
     import inspect
 
-    signature = inspect.signature(getattr(diagnostics, method))
+    signature = inspect.signature(diagnostics.probe)
     assert signature.parameters["base_url"].kind is inspect.Parameter.KEYWORD_ONLY

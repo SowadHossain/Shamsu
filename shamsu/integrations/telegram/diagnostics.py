@@ -1,23 +1,10 @@
-"""Ask Telegram what it thinks of this bot, and fix the one thing that silently breaks it.
+"""Ask Telegram whether this bot works, and where it sends the bot's messages.
 
-SHAMSU now has a webhook mode as well as polling. This diagnostic still matters:
-when the user explicitly runs polling, any stale Telegram webhook URL blocks
-`getUpdates` until it is removed.
+Telegram sends a bot's messages to one address. If another program has set its
+own, Shamsu looks fine and receives nothing, so `probe()` reports the address.
 
-In polling mode, SHAMSU receives updates with `getUpdates` in a loop, see
-`transport.py`. In webhook mode, `webhook.py` owns the local receiver and tunnel.
-
-That makes one remote setting lethal in a way nothing surfaces: if a webhook
-URL is registered against the bot token - by another tool, an earlier
-experiment, a half-finished tutorial - Telegram refuses `getUpdates` with
-**409 Conflict** for as long as it stands. The poll loop swallows that
-exception and retries forever (`service.py`), so the bot reports CONNECTED,
-the phone sends messages, and nothing whatsoever arrives. Nothing in the
-product has ever said why.
-
-`probe()` detects it. `delete_webhook()` fixes it. Both are called only from an
-explicit button press, never on page load, because both cost a round trip to
-`api.telegram.org` and the settings drawer must open instantly.
+Called only from an explicit button press, never on page load, because it costs
+a round trip to `api.telegram.org` and the settings must open instantly.
 
 **The token is in the URL**, which means it is in the string representation of
 every httpx exception. Everything leaving this module goes through
@@ -31,6 +18,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
+
+from shamsu.integrations.telegram.webhook import public_address
 
 TELEGRAM_API_BASE = "https://api.telegram.org"
 
@@ -52,11 +41,6 @@ class BotProbe:
     webhook_last_error: str = ""
     error: str = ""
 
-    @property
-    def webhook_blocks_polling(self) -> bool:
-        """A registered webhook means `getUpdates` returns 409 and nothing arrives."""
-        return bool(self.webhook_url)
-
     def to_dict(self) -> dict[str, Any]:
         return {
             "ok": self.ok,
@@ -65,7 +49,6 @@ class BotProbe:
             "webhook_url": self.webhook_url,
             "pending_updates": self.pending_updates,
             "webhook_last_error": self.webhook_last_error,
-            "webhook_blocks_polling": self.webhook_blocks_polling,
             "error": self.error,
         }
 
@@ -73,8 +56,7 @@ class BotProbe:
 def probe(token: str, *, base_url: str = TELEGRAM_API_BASE, timeout: float = PROBE_TIMEOUT_SECONDS) -> BotProbe:
     """`getMe` + `getWebhookInfo` in one call, as a single verdict.
 
-    Both or neither: knowing the token is valid while not knowing a webhook is
-    eating every update is exactly the half-answer that made this necessary.
+    Both or neither: a valid token says nothing about where the messages go.
     """
     if not str(token or "").strip():
         return BotProbe(False, error="no bot token configured")
@@ -90,41 +72,10 @@ def probe(token: str, *, base_url: str = TELEGRAM_API_BASE, timeout: float = PRO
         ok=True,
         bot_username=str(me.get("username") or ""),
         bot_name=str(me.get("first_name") or ""),
-        webhook_url=str(hook.get("url") or ""),
+        webhook_url=public_address(str(hook.get("url") or "")),
         pending_updates=int(hook.get("pending_update_count") or 0),
         webhook_last_error=_scrub(str(hook.get("last_error_message") or ""), token),
     )
-
-
-def delete_webhook(
-    token: str,
-    *,
-    base_url: str = TELEGRAM_API_BASE,
-    timeout: float = PROBE_TIMEOUT_SECONDS,
-    drop_pending: bool = False,
-) -> tuple[bool, str]:
-    """Unregister the webhook so long polling can work again.
-
-    `drop_pending` defaults to False: updates queued while the webhook stood are
-    real messages someone sent, and discarding them by default would turn a fix
-    into a small data loss.
-    """
-    if not str(token or "").strip():
-        return False, "no bot token configured"
-    try:
-        with httpx.Client(timeout=timeout) as client:
-            _call(
-                client,
-                token,
-                "deleteWebhook",
-                base_url,
-                payload={"drop_pending_updates": bool(drop_pending)},
-            )
-    except _ApiError as exc:
-        return False, _scrub(str(exc), token)
-    except Exception as exc:  # noqa: BLE001
-        return False, _scrub(f"{type(exc).__name__}: {exc}", token)
-    return True, "webhook deleted - long polling can receive updates again"
 
 
 class _ApiError(RuntimeError):
@@ -136,10 +87,9 @@ def _call(
     token: str,
     method: str,
     base_url: str,
-    payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     url = f"{base_url.rstrip('/')}/bot{token}/{method}"
-    response = client.post(url, json=payload or {})
+    response = client.post(url, json={})
     try:
         body = response.json()
     except ValueError:

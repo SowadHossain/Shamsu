@@ -10,10 +10,12 @@ import shutil
 import subprocess
 import threading
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -21,6 +23,8 @@ from shamsu.integrations.telegram.models import TelegramUpdate
 from shamsu.integrations.telegram.transport import normalize_update
 
 UpdateProcessor = Callable[[TelegramUpdate], Awaitable[None]]
+#: Asks a public address whether it reaches this computer: "" for yes, or why not.
+AddressCheck = Callable[[str], Awaitable[str]]
 
 CLOUDFLARED_ENV_VAR = "SHAMSU_CLOUDFLARED"
 TUNNEL_TIMEOUT_ENV_VAR = "SHAMSU_TELEGRAM_WEBHOOK_TUNNEL_TIMEOUT_SECONDS"
@@ -46,41 +50,53 @@ class CloudflaredQuickTunnel:
         self._reader: threading.Thread | None = None
         self._ready = threading.Event()
         self._connected = threading.Event()
-        self._lines: list[str] = []
+        self._lines: deque[str] = deque(maxlen=50)
+        self._stopping = threading.Event()
+        self._launch = threading.Lock()
 
     def start(self) -> str:
-        path = shutil.which(self.executable) if self.executable == "cloudflared" else self.executable
+        path = shutil.which(self.executable)
         if not path:
             raise TelegramWebhookError(
                 "cloudflared was not found. Install it or set SHAMSU_CLOUDFLARED to its path."
             )
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        self._process = subprocess.Popen(
-            [path, "tunnel", "--url", self.local_url],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            creationflags=creationflags,
-        )
-        self._reader = threading.Thread(target=self._read_output, name="shamsu-cloudflared", daemon=True)
+        with self._launch:
+            # `stop` runs on another thread, and a process started after it
+            # would have nobody left to close it.
+            if self._stopping.is_set():
+                raise TelegramWebhookError("The connection was stopped while it was starting.")
+            self._process = process = subprocess.Popen(
+                [path, "tunnel", "--url", self.local_url],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=creationflags,
+            )
+        self._reader = threading.Thread(target=self._read_output, args=(process,), name="shamsu-cloudflared", daemon=True)
         self._reader.start()
         deadline = time.monotonic() + self.timeout
         while time.monotonic() < deadline:
             if self._ready.is_set() and self._connected.is_set():
                 return self.public_url
-            self._ready.wait(timeout=0.1)
-            if self._process.poll() is not None:
+            if self._stopping.wait(timeout=0.1) or process.poll() is not None:
                 break
-        tail = "\n".join(self._lines[-8:]).strip()
+        tail = "\n".join(list(self._lines)[-8:]).strip()
         self.stop()
         detail = f"\n\ncloudflared output:\n{tail}" if tail else ""
         raise TelegramWebhookError(f"cloudflared did not publish a tunnel URL in time.{detail}")
 
-    def stop(self) -> None:
+    def alive(self) -> bool:
         process = self._process
-        self._process = None
+        return process is not None and process.poll() is None
+
+    def stop(self) -> None:
+        self._stopping.set()
+        with self._launch:
+            process = self._process
+            self._process = None
         if process is None or process.poll() is not None:
             return
         process.terminate()
@@ -90,9 +106,8 @@ class CloudflaredQuickTunnel:
             process.kill()
             process.wait(timeout=5)
 
-    def _read_output(self) -> None:
-        process = self._process
-        if process is None or process.stdout is None:
+    def _read_output(self, process: subprocess.Popen[str]) -> None:
+        if process.stdout is None:
             return
         for line in process.stdout:
             clean = line.rstrip()
@@ -226,24 +241,35 @@ class TelegramWebhookServer:
         return Handler
 
 
-def wait_for_public_webhook(public_root: str, *, timeout: float | None = None) -> None:
-    """Wait until the Cloudflare URL actually reaches the local server."""
-    root = public_root.rstrip("/")
+async def check_public_address(public_root: str) -> str:
+    """"" when the address reaches the receiver on this computer, or why not."""
+    try:
+        async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
+            response = await client.get(f"{public_root.rstrip('/')}/healthz")
+    except httpx.HTTPError as exc:
+        return str(exc) or type(exc).__name__
+    if response.status_code != HTTPStatus.OK:
+        return f"HTTP {response.status_code}"
+    return "" if response.text.strip() == "ok" else "something other than Shamsu answered"
+
+
+async def wait_for_public_address(
+    public_root: str, check: AddressCheck = check_public_address, *, timeout: float | None = None
+) -> None:
+    """Wait until a new address works. It can take a while to become known."""
     deadline = time.monotonic() + (timeout if timeout is not None else _ready_timeout())
-    last_error = ""
-    while time.monotonic() < deadline:
-        try:
-            response = httpx.get(f"{root}/healthz", timeout=5, follow_redirects=True)
-            if response.status_code == HTTPStatus.OK:
-                return
-            last_error = f"HTTP {response.status_code}"
-        except httpx.HTTPError as exc:
-            last_error = str(exc)
-        time.sleep(0.5)
-    suffix = f" Last check: {last_error}" if last_error else ""
-    raise TelegramWebhookError(
-        f"Cloudflare tunnel URL was published but is not reachable yet: {root}.{suffix}"
-    )
+    while reason := await check(public_root):
+        if time.monotonic() >= deadline:
+            raise TelegramWebhookError(
+                f"The public address {public_root} does not reach this computer. Last check: {reason}"
+            )
+        await asyncio.sleep(0.5)
+
+
+def public_address(url: str) -> str:
+    """A webhook URL without its path, which holds a secret."""
+    parts = urlsplit(url or "")
+    return f"{parts.scheme}://{parts.netloc}" if parts.netloc else ""
 
 
 def _content_length(raw: str) -> int:

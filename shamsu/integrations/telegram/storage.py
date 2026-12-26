@@ -29,8 +29,8 @@ SCHEMA_VERSION = 2
 class TelegramStateStore:
     """Install-scoped Telegram state, with a workspace column where it matters.
 
-    The pairing, the authorizations, the callback tokens and the `getUpdates`
-    offset describe **the bot**, of which there is one per install - so keeping
+    The pairing, the authorizations, the callback tokens and the connection
+    describe **the bot**, of which there is one per install - so keeping
     them per workspace meant switching project logged the phone out and replayed
     updates. They are now install-global.
 

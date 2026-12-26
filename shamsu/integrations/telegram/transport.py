@@ -1,9 +1,7 @@
 """Telegram Bot API transport abstractions."""
 from __future__ import annotations
 
-import asyncio
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -26,10 +24,6 @@ MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
 
 
 class TelegramTransport(ABC):
-    @abstractmethod
-    async def updates(self) -> AsyncIterator[TelegramUpdate]:
-        ...
-
     @abstractmethod
     async def send(self, message: OutboundMessage) -> int:
         ...
@@ -62,6 +56,10 @@ class TelegramTransport(ABC):
     async def delete_webhook(self, *, drop_pending_updates: bool = False) -> None:
         raise NotImplementedError("This Telegram transport cannot delete webhooks.")
 
+    async def get_webhook_info(self) -> dict[str, Any]:
+        """Where Telegram sends this bot's messages, and what is waiting."""
+        raise NotImplementedError("This Telegram transport cannot read webhooks.")
+
     async def close(self) -> None:
         return None
 
@@ -71,40 +69,12 @@ class TelegramBotApiTransport(TelegramTransport):
         self,
         *,
         bot_token: str,
-        offset_getter,
-        offset_setter,
-        timeout_seconds: int = 30,
+        timeout_seconds: int = 40,
         base_url: str = "https://api.telegram.org",
     ) -> None:
         self._token = bot_token
-        self._offset_getter = offset_getter
-        self._offset_setter = offset_setter
-        self._timeout_seconds = timeout_seconds
         self._base_url = base_url.rstrip("/")
-        self._client = httpx.AsyncClient(timeout=timeout_seconds + 10)
-        self._closed = False
-
-    async def updates(self) -> AsyncIterator[TelegramUpdate]:
-        while not self._closed:
-            offset = int(self._offset_getter() or 0)
-            try:
-                payload = await self._api(
-                    "getUpdates",
-                    {
-                        "timeout": self._timeout_seconds,
-                        "offset": offset,
-                        "allowed_updates": ["message", "callback_query"],
-                    },
-                )
-            except Exception:
-                await asyncio.sleep(2)
-                continue
-            for raw in payload:
-                update = normalize_update(raw)
-                if update is None:
-                    continue
-                self._offset_setter(update.update_id + 1)
-                yield update
+        self._client = httpx.AsyncClient(timeout=timeout_seconds)
 
     async def send(self, message: OutboundMessage) -> int:
         if message.document_path is not None:
@@ -190,6 +160,10 @@ class TelegramBotApiTransport(TelegramTransport):
     async def delete_webhook(self, *, drop_pending_updates: bool = False) -> None:
         await self._api("deleteWebhook", {"drop_pending_updates": bool(drop_pending_updates)})
 
+    async def get_webhook_info(self) -> dict[str, Any]:
+        result = await self._api("getWebhookInfo", {})
+        return result if isinstance(result, dict) else {}
+
     async def _api(
         self,
         method: str,
@@ -219,13 +193,11 @@ class TelegramBotApiTransport(TelegramTransport):
         return body.get("result")
 
     async def close(self) -> None:
-        self._closed = True
         await self._client.aclose()
 
 
 class FakeTelegramTransport(TelegramTransport):
     def __init__(self) -> None:
-        self.inbound: asyncio.Queue[TelegramUpdate] = asyncio.Queue()
         self.sent: list[OutboundMessage] = []
         self.actions: list[tuple[int, str]] = []
         self.files: dict[str, bytes] = {}
@@ -233,11 +205,6 @@ class FakeTelegramTransport(TelegramTransport):
         self.webhook_secret = ""
         self.webhook_deleted = False
         self.closed = False
-
-    async def updates(self) -> AsyncIterator[TelegramUpdate]:
-        while not self.closed:
-            update = await self.inbound.get()
-            yield update
 
     async def send(self, message: OutboundMessage) -> int:
         self.sent.append(message)
@@ -280,6 +247,9 @@ class FakeTelegramTransport(TelegramTransport):
     async def delete_webhook(self, *, drop_pending_updates: bool = False) -> None:
         self.webhook_deleted = True
         self.webhook_url = ""
+
+    async def get_webhook_info(self) -> dict[str, Any]:
+        return {"url": self.webhook_url, "pending_update_count": 0}
 
     async def close(self) -> None:
         self.closed = True

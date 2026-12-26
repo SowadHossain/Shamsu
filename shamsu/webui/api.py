@@ -840,7 +840,7 @@ def locks_payload(store: Any) -> dict[str, Any]:
 
 
 def telegram_payload(workspace: Path | None = None) -> dict[str, Any]:
-    """The full Telegram panel: token, transport, poller, pairings, counters."""
+    """The full Telegram panel: token, connection, pairings, counters."""
     from shamsu.integrations.telegram.service import poller_status
 
     status = poller_status(workspace)

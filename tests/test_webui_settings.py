@@ -149,15 +149,11 @@ def test_a_workspace_pin_is_reported_as_shadowing_the_install_choice(
 # -- telegram ------------------------------------------------------------
 
 
-def test_telegram_panel_states_the_transport_rather_than_leaving_it_open(
-    portal: WebPortal,
-) -> None:
-    """SHAMSU only ever long-polls. Leaving that unsaid is how a registered
-    webhook went unnoticed."""
+def test_telegram_panel_says_when_the_bot_is_not_running(portal: WebPortal) -> None:
     status, payload = call(portal, "/api/telegram")
     assert status == 200
-    assert payload["telegram"]["transport"] == "long polling"
     assert payload["telegram"]["running"] is False
+    assert payload["telegram"]["connection"] == ""
 
 
 def test_starting_without_a_token_is_refused_clearly(portal: WebPortal) -> None:
