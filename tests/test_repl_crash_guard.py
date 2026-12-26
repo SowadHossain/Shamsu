@@ -99,9 +99,10 @@ def test_resolve_proceed_survives_a_failing_plan(tmp_path: Path, monkeypatch):
 def test_a_command_that_needs_the_model_does_not_end_the_terminal_without_it(tmp_path: Path):
     """`/django fix-tests` with Ollama stopped used to close the whole terminal
     with a traceback, so the next line was never read."""
+    # No manage.py: running one can ask for permission, depending on where Python
+    # is installed, and that question would read the next line as its answer.
     project = tmp_path / "project"
     project.mkdir()
-    (project / "manage.py").write_text('raise SystemExit("ERROR: boom")\n', encoding="utf-8")
 
     result = subprocess.run(
         [sys.executable, "-m", "shamsu.cli.repl", "--workspace", str(project)],

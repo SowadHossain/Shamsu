@@ -13,7 +13,9 @@ than one that admits it has none - so the write routes answer 501 and say why.
 """
 from __future__ import annotations
 
+import http.server
 import json
+import socket
 import threading
 import time
 import urllib.error
@@ -26,7 +28,7 @@ from shamsu.runtime.turn_stream import TurnEvent, TurnStream
 from shamsu.session.manager import SessionManager
 from shamsu.runtime import workspaces as registry
 from shamsu.webui import api
-from shamsu.webui.server import WebPortal
+from shamsu.webui.server import WebPortal, _QuietHTTPServer
 
 
 @pytest.fixture
@@ -1063,3 +1065,40 @@ def test_client_selects_an_added_workspace_before_new_thread():
     assert "const workspace = state.workspace || state.workspaces[0];" in new_thread
     assert "const freshWorkspace = state.workspaces.find" in new_thread
     assert "await openSession(session, freshWorkspace);" in new_thread
+
+
+def test_a_page_load_is_not_refused_while_the_server_is_busy() -> None:
+    """Twelve connections arrive before the server gets round to any of them."""
+    answers: list[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *_args) -> None:
+            pass
+
+    server = _QuietHTTPServer(("127.0.0.1", 0), Handler)
+
+    def load() -> None:
+        try:
+            with socket.create_connection(server.server_address, timeout=10) as client:
+                client.sendall(b"GET / HTTP/1.1\r\n\r\n")
+                answers.append("ok" if b"200" in client.recv(100) else "empty")
+        except OSError as exc:
+            answers.append(type(exc).__name__)
+
+    clients = [threading.Thread(target=load) for _ in range(12)]
+    for client in clients:
+        client.start()
+    time.sleep(3)  # Windows gives up on a refused connection after about two.
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        for client in clients:
+            client.join(timeout=20)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert answers == ["ok"] * 12

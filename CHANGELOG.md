@@ -10,6 +10,7 @@ A fresh install picked up `tokenizers` 1.0, which removed the call used to count
 text, and every turn failed. It is held below 1.0. `/django fix-tests` and `/web`
 no longer close the terminal when Ollama is not running. On Mac and Linux, a
 background server that has stopped is no longer listed as running.
+The web page no longer loads with dead buttons when the computer is busy.
 
 ### Removed - the old routing mode (2026-12-26)
 

@@ -67,6 +67,10 @@ class _QuietHTTPServer(ThreadingHTTPServer):
     """
 
     daemon_threads = True
+    # A browser opens about six connections for one page. The default line of
+    # five made Windows refuse the sixth whenever this process was busy, and a
+    # page that lost its script came up with dead buttons.
+    request_queue_size = 128
 
     def handle_error(self, request, client_address) -> None:  # noqa: D102
         if isinstance(sys.exc_info()[1], ConnectionError):
