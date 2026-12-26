@@ -46,6 +46,15 @@ DENIED_EXIT_CODE = 125
 TIMEOUT_EXIT_CODE = 124
 WORKSPACE_EXIT_CODE = 127
 
+#: Part of every question about a command. Only the working folder is checked;
+#: nothing holds the command itself inside the project once it runs. In the
+#: description, because that is the one text every screen shows.
+COMMAND_REACH = "This command can reach files outside your project."
+
+
+def _with_reach(question: str) -> str:
+    return f"{question}\n{COMMAND_REACH}"
+
 
 #: POSIX-isms a model reaches for by reflex, and what `cmd.exe` does with them
 #: instead. Every one of these was measured, not guessed - live 2026-08-24 in
@@ -830,7 +839,7 @@ class CommandRunner(ICommandRunner):
         if risk == CommandRisk.MEDIUM:
             request = ApprovalRequest(
                 action_type="run_command",
-                description=f"Run command: {command}",
+                description=_with_reach(f"Run command: {command}"),
                 risk_level="medium",
                 preview=command,
                 working_dir=str(validated_cwd),
@@ -1100,7 +1109,7 @@ class CommandRunner(ICommandRunner):
         if risk == CommandRisk.MEDIUM:
             request = ApprovalRequest(
                 action_type="run_command",
-                description=description or f"Run command: {command}",
+                description=_with_reach(description or f"Run command: {command}"),
                 risk_level="medium",
                 preview=command,
                 working_dir=str(validated_cwd),

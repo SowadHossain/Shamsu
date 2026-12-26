@@ -1007,9 +1007,11 @@ function approvalCard(approval) {
   }
 
   const preview = approval.preview || "";
-  const what = approval.description || approval.action_type || "";
+  const asked = approval.description || approval.action_type || "";
   // "Run command: pytest" above a box holding "pytest" says it twice.
-  if (what && what !== `Run command: ${preview}`) card.append(make("p", "what", what));
+  const repeated = `Run command: ${preview}`;
+  const what = (asked.startsWith(`${repeated}\n`) || asked === repeated ? asked.slice(repeated.length) : asked).trim();
+  if (what) card.append(make("p", "what", what));
   if (preview) {
     const rows = /^@@ /m.test(preview) ? parseDiff(preview) : [];
     card.append(rows.length ? diffView(rows) : make("pre", "", preview));

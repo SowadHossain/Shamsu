@@ -4,6 +4,15 @@ One entry per completed task, newest at the top. Raw model/test output lives in
 `logs/test-runs/<date>-<task>.log`. Since 2026-12-25 that folder is kept locally
 and not published; older logs are in git history at `cead4b7`.
 
+### 2026-12-27 - Command questions say the command can reach files outside the project
+Files edited: `shamsu/tools/executor.py`, `shamsu/cli/tui.py`, `shamsu/webui/static/app.js`,
+`CHANGELOG.md`, `tests/{test_command_approval,test_web_service_browser}.py`
+What changed: only the working folder is checked, so an approved command can touch anything the
+user can, and no screen said so. The sentence is part of the question itself, which every screen
+shows. Commands on the safe list, project tests included, still run without a question.
+Tests: 4 new ones for the terminal (three layouts) and Telegram, 1 extended in a real browser;
+full suite on Windows: 3913 tests, 3911 passed, 2 skipped | Log: logs/test-runs/2026-12-27-command-reach.log
+
 ### 2026-12-27 - One job at a time, whichever screen it was started from
 Files edited: `shamsu/control/{slot (new),runner}.py`, `shamsu/webui/compare.py`,
 `shamsu/cli/{repl,noninteractive}.py`, `shamsu/integrations/telegram/sessions.py`, `CHANGELOG.md`,
