@@ -121,3 +121,10 @@ def test_a_tcp_port_is_not_a_porting_job(request_text):
     "port this to X", and matched a twenty-six character note about 8080. In
     this domain the noun is everywhere and the verb is rare."""
     assert not should_plan(request_text)
+
+
+def test_dots_in_file_names_are_not_sentences():
+    files = "src/shop/cart_total.py, src/shop/discounts.py and src/shop/shipping_cost.py"
+    request = f"rename the total function everywhere it is used, which is in {files}, please"
+
+    assert not should_plan(request + " and keep the old name working as well for now")

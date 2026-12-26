@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import tempfile
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -9,7 +10,7 @@ from pathlib import Path
 from shamsu.integrations.telegram.authentication import TelegramAuthenticator
 from shamsu.integrations.telegram.callbacks import CallbackRegistry
 from shamsu.integrations.telegram.commands import parse_command
-from shamsu.integrations.telegram.files import TelegramFileStager
+from shamsu.integrations.telegram.files import FileDownloader, TelegramFileStager
 from shamsu.integrations.telegram.formatter import TelegramFormatter
 from shamsu.integrations.telegram.keyboards import (
     home_keyboard,
@@ -48,6 +49,7 @@ class TelegramController:
         approval_resolver: Callable[[str, bool], bool] | None = None,
         voice_service: VoiceService | None = None,
         voice_downloader: VoiceDownloader | None = None,
+        file_downloader: FileDownloader | None = None,
         on_transcript: Callable[[str, int], None] | None = None,
     ) -> None:
         self.store = store
@@ -60,6 +62,10 @@ class TelegramController:
         self.files = TelegramFileStager(workspace)
         self.voice_service = voice_service
         self.voice_downloader = voice_downloader
+        self.file_downloader = file_downloader
+        # One download at a time per chat, and a message waits for it: "clean
+        # this up" sent right after a file must not start without the file.
+        self._downloads: dict[str, asyncio.Lock] = {}
         # Called with the TRANSCRIPT once a voice note has been heard.
         #
         # The desktop mirror runs on the raw inbound update, before any
@@ -130,7 +136,7 @@ class TelegramController:
         if message.voice is not None:
             return [await self._handle_voice(message)]
         if message.document is not None:
-            return [self._handle_file(message)]
+            return [await self._handle_file(message)]
         return [await self._handle_free_text(message)]
 
     def _handle_start(self, message: TelegramMessage) -> OutboundMessage:
@@ -383,8 +389,11 @@ class TelegramController:
         *,
         action: str,
         prefix: str = "",
+        session_id: str = "",
     ) -> OutboundMessage:
-        session_id = self._active_or_default_session(message.user.user_id)
+        session_id = session_id or self._active_or_default_session(message.user.user_id)
+        async with self._downloading(session_id):
+            text = self._with_files(session_id, text)
         result = await self.gateway.route_user_message(
             text,
             metadata=TelegramInboundMetadata(
@@ -412,10 +421,31 @@ class TelegramController:
             response = f"{prefix}\n\n{response}"
         return OutboundMessage(message.chat.chat_id, response)
 
-    def _handle_file(self, message: TelegramMessage) -> OutboundMessage:
+    def _downloading(self, session_id: str) -> asyncio.Lock:
+        return self._downloads.setdefault(session_id, asyncio.Lock())
+
+    def _with_files(self, session_id: str, text: str) -> str:
+        """Add the files sent since the last message, once, where the model reads."""
+        key = f"files_for:{session_id}"
+        waiting = json.loads(self.store.get_meta(key, "[]"))
+        if not waiting:
+            return text
+        self.store.set_meta(key, "[]")
+        # One line: a list reads as a request with several parts, which asks for a plan.
+        return f"{text}\n\nSent with this message and saved in the project folder: {', '.join(waiting)}"
+
+    async def _handle_file(self, message: TelegramMessage) -> OutboundMessage:
         assert message.document is not None
-        staged = self.files.stage_metadata_only(message.document)
+        if self.file_downloader is None:
+            return OutboundMessage(message.chat.chat_id, "I cannot receive files here.")
+        # Chosen before the download: switching chats meanwhile does not move it.
         session_id = self._active_or_default_session(message.user.user_id)
+        async with self._downloading(session_id):
+            staged = await self.files.stage(message.document, self.file_downloader)
+            if staged.ok and staged.path is not None:
+                key = f"files_for:{session_id}"
+                waiting = json.loads(self.store.get_meta(key, "[]"))
+                self.store.set_meta(key, json.dumps([*waiting, self.files.relative(staged.path)]))
         self.store.audit(
             telegram_user_id=message.user.user_id,
             telegram_chat_id=message.chat.chat_id,
@@ -427,6 +457,10 @@ class TelegramController:
         )
         if not staged.ok:
             return OutboundMessage(message.chat.chat_id, staged.reason)
+        if message.text.strip():
+            return await self._route_text_message(
+                message, message.text, action="file.route", session_id=session_id
+            )
         return OutboundMessage(
             message.chat.chat_id,
             f"Received\n\n{staged.filename}\n\nAttached to: {self.gateway.switch_session(session_id).display_name}\n\nWhat should SHAMSU do with it?",

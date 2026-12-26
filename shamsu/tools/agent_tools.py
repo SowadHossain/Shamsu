@@ -100,6 +100,9 @@ def looks_elided(value: str) -> bool:
 _READABLE_TEXT_EXTENSIONS = frozenset(
     TEXT_EXTENSIONS
     | {
+        ".csv",
+        ".tsv",
+        ".log",
         ".jsx",
         ".mjs",
         ".cjs",

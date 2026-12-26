@@ -87,7 +87,8 @@ def should_plan(request: str) -> bool:
     if any(hint.search(text) for hint in _PLAN_HINTS):
         return True
     if len(text) > SEVERAL_SENTENCES_CHARS:
-        sentences = [s.strip() for s in re.split(r"[.!?]+", text) if len(s.strip()) > 10]
+        # A dot inside a file name or a path does not end a sentence.
+        sentences = [s.strip() for s in re.split(r"[.!?]+(?=\s|$)", text) if len(s.strip()) > 10]
         return len(sentences) >= SEVERAL_SENTENCES
     return False
 

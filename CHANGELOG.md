@@ -4,6 +4,13 @@ All notable SHAMSU release changes are documented here.
 
 ## Unreleased
 
+### Fixed - files sent through Telegram arrive (2026-12-27)
+
+A file sent from the phone used to be saved empty, and the model was never told
+about it. It is now downloaded (up to 10 MB) and named in your next message, or
+in the same one if you add a caption. If the download fails, Telegram says so.
+The model can also read `.csv`, `.tsv` and `.log` files now, from any screen.
+
 ### Changed - command questions say what a command can reach (2026-12-27)
 
 When Shamsu asks before running a command, the question now says "This command

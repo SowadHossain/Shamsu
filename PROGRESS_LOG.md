@@ -4,6 +4,18 @@ One entry per completed task, newest at the top. Raw model/test output lives in
 `logs/test-runs/<date>-<task>.log`. Since 2026-12-25 that folder is kept locally
 and not published; older logs are in git history at `cead4b7`.
 
+### 2026-12-27 - Files sent through Telegram arrive, and the model knows where they are
+Files edited: `shamsu/integrations/telegram/{files,transport,controller,service}.py`,
+`shamsu/tools/agent_tools.py`, `shamsu/agents/plan_anchor.py`, `CHANGELOG.md`,
+`tests/{test_telegram_files (new),test_telegram_remote_control,test_plan_anchor}.py`
+What changed: only the name of a sent file was kept and the saved file was empty. It is now
+downloaded in pieces with the 10 MB limit enforced while reading, saved only when complete, and
+mentioned once in the chat it was sent to. Two things found on the way: the model could not read
+`.csv`, `.tsv` or `.log` files at all, and dots in file names counted as sentences, which made
+Shamsu ask for a plan. Photos are still not read.
+Tests: 17 new ones with the real download code against a local stand-in for Telegram; not tried
+with a real bot; full suite 3,930: 3,928 passed, 2 skipped | Log: logs/test-runs/2026-12-27-telegram-files.log
+
 ### 2026-12-27 - Command questions say the command can reach files outside the project
 Files edited: `shamsu/tools/executor.py`, `shamsu/cli/tui.py`, `shamsu/webui/static/app.js`,
 `CHANGELOG.md`, `tests/{test_command_approval,test_web_service_browser}.py`

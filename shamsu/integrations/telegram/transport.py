@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 
+from shamsu.integrations.telegram.files import FileTooLargeError
 from shamsu.integrations.telegram.models import (
     OutboundMessage,
     TelegramCallbackQuery,
@@ -19,6 +20,9 @@ from shamsu.integrations.telegram.models import (
     TelegramUser,
 )
 from shamsu.safety.commands import redact
+
+#: Telegram gives bots nothing larger than this.
+MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
 
 
 class TelegramTransport(ABC):
@@ -36,7 +40,9 @@ class TelegramTransport(ABC):
         must not be forced to pretend it can."""
         return None
 
-    async def download_file(self, file: TelegramFile, destination: Path) -> Path:
+    async def download_file(
+        self, file: TelegramFile, destination: Path, max_bytes: int = MAX_DOWNLOAD_BYTES
+    ) -> Path:
         raise NotImplementedError("This Telegram transport cannot download files.")
 
     async def get_me(self) -> dict[str, Any]:
@@ -133,18 +139,36 @@ class TelegramBotApiTransport(TelegramTransport):
         result = await self._api("sendDocument", data, files=files)
         return int((result or {}).get("message_id") or 0)
 
-    async def download_file(self, file: TelegramFile, destination: Path) -> Path:
+    async def download_file(
+        self, file: TelegramFile, destination: Path, max_bytes: int = MAX_DOWNLOAD_BYTES
+    ) -> Path:
         info = await self._api("getFile", {"file_id": file.file_id})
         file_path = str((info or {}).get("file_path") or "")
         if not file_path:
             raise RuntimeError("Telegram did not return a file path.")
         url = f"{self._base_url}/file/bot{self._token}/{file_path}"
-        response = await self._client.get(url)
-        if response.is_error:
-            raise RuntimeError(f"Telegram file download failed: HTTP {response.status_code}")
         destination = Path(destination)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(response.content)
+        partial = destination.with_name(destination.name + ".part")
+        received = 0
+        try:
+            async with self._client.stream("GET", url) as response:
+                if response.is_error:
+                    raise RuntimeError(f"Telegram file download failed: HTTP {response.status_code}")
+                with partial.open("wb") as handle:
+                    async for chunk in response.aiter_bytes():
+                        received += len(chunk)
+                        if received > max_bytes:
+                            raise FileTooLargeError(f"The file is larger than {max_bytes} bytes.")
+                        handle.write(chunk)
+            partial.replace(destination)
+        except httpx.HTTPError as exc:
+            # The address holds the bot token, and httpx puts addresses in errors.
+            raise RuntimeError(
+                f"Telegram file download failed: {_scrub_token(str(exc), self._token)}"
+            ) from None
+        finally:
+            partial.unlink(missing_ok=True)
         return destination
 
     async def set_webhook(
@@ -230,7 +254,9 @@ class FakeTelegramTransport(TelegramTransport):
     async def get_me(self) -> dict[str, Any]:
         return {"id": 1, "is_bot": True, "username": "fake_shamsu_bot"}
 
-    async def download_file(self, file: TelegramFile, destination: Path) -> Path:
+    async def download_file(
+        self, file: TelegramFile, destination: Path, max_bytes: int = MAX_DOWNLOAD_BYTES
+    ) -> Path:
         data = self.files.get(file.file_id)
         if data is None:
             raise RuntimeError(f"No fake Telegram file registered for {file.file_id}")
